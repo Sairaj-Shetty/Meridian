@@ -1,0 +1,277 @@
+"""Meridian pipeline CLI — one entry point for every phase.
+
+Phase 1 commands::
+
+    python -m src.run_pipeline ingest                  # download/verify/land bronze (idempotent)
+    python -m src.run_pipeline ingest --force-refresh  # re-acquire CSVs from Kaggle first
+    python -m src.run_pipeline validate                # contracts + bronze QA only (no writes)
+    python -m src.run_pipeline eda                     # EDA report + figures from bronze
+    python -m src.run_pipeline reconcile               # bronze-vs-source reconciliation report
+    python -m src.run_pipeline bronze                  # ingest + validate + eda + reconcile (the gate)
+    python -m src.run_pipeline status                  # last runs + manifest table
+
+Exit codes: ``0`` success, ``1`` a quality/contract gate failed (so CI turns red), ``2`` bad usage.
+
+Every command is safe to re-run: identical bytes are a no-op, and reports are rewritten atomically.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ingest.load_raw import IngestionError, IngestionSummary, ensure_raw_files, ingest_all
+from src import db, eda, quality
+from src.config import ConfigError, Settings, get_settings
+from src.contracts import DATASETS
+
+LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s :: %(message)s"
+
+
+def configure_logging(verbose: bool = False, log_dir: Path | None = None) -> None:
+    """Console + file logging (file sink is optional and best-effort)."""
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    if log_dir is not None:
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            handlers.append(logging.FileHandler(log_dir / "meridian.log", encoding="utf-8"))
+        except OSError:  # pragma: no cover - read-only FS in some CI sandboxes
+            pass
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format=LOG_FORMAT,
+        handlers=handlers,
+        force=True,
+    )
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
+
+
+def _new_run_id() -> str:
+    import os
+
+    return f"{datetime.now(tz=UTC):%Y%m%dT%H%M%SZ}-{os.urandom(3).hex()}"
+
+
+def _print_summary(summary: IngestionSummary) -> None:
+    print()
+    print(f"run {summary.run_id}")
+    print(f"{'dataset':<20}{'status':<12}{'rows':>10}{'checks':>14}{'secs':>8}")
+    for outcome in summary.outcomes:
+        checks = f"{outcome.checks_passed}/{outcome.checks_passed + outcome.checks_failed}"
+        print(f"{outcome.dataset:<20}{outcome.status:<12}{outcome.rows:>10,}{checks:>14}{outcome.duration_s:>8}")
+    print(
+        f"total rows landed this run: {summary.rows_out:,} | unchanged: {len(summary.unchanged)} | "
+        f"failed: {len(summary.failed)}"
+    )
+
+
+def cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
+    """Ingest raw CSVs into bronze; returns a process exit code."""
+    summary = ingest_all(
+        settings=settings,
+        run_id=args.run_id,
+        force_refresh=args.force_refresh,
+        force=args.force,
+        accept_changed_source=getattr(args, "accept_changed_source", False),
+        datasets=args.datasets,
+    )
+    _print_summary(summary)
+    summary.write(settings.reports_dir / "ingestion_summary.json")
+    if summary.failed:
+        for outcome in summary.failed:
+            print(f"FAILED {outcome.dataset}: {outcome.message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_validate(args: argparse.Namespace, settings: Settings) -> int:
+    """Re-run contracts on the raw files and QA on the bronze artefacts (no writes)."""
+    run_id = args.run_id or _new_run_id()
+    ok = True
+    conn = db.connect(settings=settings)
+    try:
+        specs = [s for s in DATASETS if not args.datasets or s.name in set(args.datasets)]
+        try:
+            paths = ensure_raw_files(specs, settings.raw_dir, settings=settings)
+        except IngestionError as exc:
+            print(f"cannot locate raw files: {exc}", file=sys.stderr)
+            return 1
+        from ingest.load_raw import read_csv_robust  # local import keeps CLI startup light
+        from src.contracts import validate_raw
+
+        for spec in specs:
+            report = validate_raw(read_csv_robust(paths[spec.name], spec), spec)
+            flag = "PASS" if report.passed else "FAIL"
+            print(f"{flag:<5}{spec.name:<20}{report.row_count:>10,} rows  "
+                  f"{report.checks_passed}/{report.checks_total} checks")
+            if not report.passed:
+                ok = False
+                for failure in report.failed_checks[:5]:
+                    print(f"      {failure}", file=sys.stderr)
+        qa = quality.run_checks(bronze_dir=settings.bronze_dir, conn=conn, run_id=run_id, specs=specs)
+        quality.record_checks(conn, qa)
+        qa_path = settings.reports_dir / "quality_report.json"
+        qa_path.parent.mkdir(parents=True, exist_ok=True)
+        qa_path.write_text(json.dumps(qa.as_dict(), indent=2), encoding="utf-8")
+        for check in qa.checks:
+            if not check.passed and check.severity == "error":
+                print(f"FAILED {check.dataset}.{check.name}: {check.detail}", file=sys.stderr)
+        print(f"quality: {qa.passed} passed / {qa.failed} failed -> {qa_path}")
+        ok = ok and qa.ok
+    finally:
+        conn.close()
+    return 0 if ok else 1
+
+
+def cmd_eda(args: argparse.Namespace, settings: Settings) -> int:
+    """Regenerate the EDA report and figures."""
+    run_id = args.run_id or _new_run_id()
+    conn = db.connect(settings=settings)
+    try:
+        result = eda.build_eda(
+            conn=conn,
+            bronze_dir=settings.bronze_dir,
+            run_id=run_id,
+            reports_dir=settings.reports_dir,
+            figures_dir=settings.figures_dir,
+        )
+    except Exception as exc:
+        print(f"EDA failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(f"EDA written to {settings.reports_dir / 'eda_report.md'} ({len(result.figures)} figures)")
+    for finding in result.findings:
+        print(f"  - {finding}")
+    return 0
+
+
+def cmd_reconcile(args: argparse.Namespace, settings: Settings) -> int:
+    """Rebuild reports/reconciliation.md from the current bronze + manifest state."""
+    run_id = args.run_id or _new_run_id()
+    conn = db.connect(settings=settings)
+    try:
+        report = quality.run_checks(bronze_dir=settings.bronze_dir, conn=conn, run_id=run_id)
+        path = quality.write_reconciliation(
+            bronze_dir=settings.bronze_dir,
+            conn=conn,
+            raw_dir=settings.raw_dir,
+            report=report,
+            path=settings.reports_dir / "reconciliation.md",
+            run_id=run_id,
+        )
+    finally:
+        conn.close()
+    print(f"reconciliation written to {path} ({report.passed} checks passed, {report.failed} failed)")
+    return 0 if report.ok else 1
+
+
+def cmd_bronze(args: argparse.Namespace, settings: Settings) -> int:
+    """The Phase-1 gate: ingest -> validate -> reconcile -> eda. Stops at the first failure."""
+    exit_code = cmd_ingest(args, settings)
+    if exit_code != 0:
+        return exit_code
+    exit_code = cmd_validate(args, settings)
+    reconcile_code = cmd_reconcile(args, settings)
+    eda_code = cmd_eda(args, settings)
+    return max(exit_code, reconcile_code, eda_code)
+
+
+def cmd_status(args: argparse.Namespace, settings: Settings) -> int:
+    """Print recent runs and the ingest manifest."""
+    conn = db.connect(settings=settings)
+    try:
+        runs = db.fetch_runs(conn, limit=args.limit)
+        manifest = db.get_manifest(conn)
+        summary = db.run_summary(conn)
+    finally:
+        conn.close()
+    print(f"lakehouse: {settings.duckdb_path}")
+    print(f"runs={summary['runs']} success={summary['successes']} failed={summary['failures']} "
+          f"checks_passed={summary['checks_passed']} checks_failed={summary['checks_failed']}")
+    if not manifest.empty:
+        print("\nmanifest:")
+        print(manifest[["dataset", "row_count", "sha256", "accepted_at"]].to_string(index=False))
+    if not runs.empty:
+        print("\nrecent runs:")
+        cols = ["run_id", "stage", "status", "rows_out", "checks_passed", "checks_failed", "finished_at"]
+        print(runs[cols].head(args.limit).to_string(index=False))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the argument parser (also used by the tests)."""
+    parser = argparse.ArgumentParser(prog="python -m src.run_pipeline", description=__doc__)
+    parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--run-id", default=None, help="override the run identifier")
+        p.add_argument(
+            "--datasets",
+            nargs="*",
+            default=None,
+            help="subset of logical dataset names (default: all nine)",
+        )
+
+    p_ingest = sub.add_parser("ingest", help="land raw CSVs into bronze")
+    common(p_ingest)
+    p_ingest.add_argument("--force-refresh", action="store_true", help="re-download from Kaggle")
+    p_ingest.add_argument("--force", action="store_true", help="re-land even when bytes are unchanged")
+    p_ingest.add_argument(
+        "--accept-changed-source",
+        action="store_true",
+        help="accept new bytes for an already-ingested CSV (legitimate upstream refresh; logged)",
+    )
+    p_ingest.set_defaults(func=cmd_ingest)
+
+    p_validate = sub.add_parser("validate", help="contracts + bronze QA (read-only)")
+    common(p_validate)
+    p_validate.set_defaults(func=cmd_validate)
+
+    p_eda = sub.add_parser("eda", help="EDA report + figures")
+    common(p_eda)
+    p_eda.set_defaults(func=cmd_eda)
+
+    p_rec = sub.add_parser("reconcile", help="bronze vs source reconciliation")
+    common(p_rec)
+    p_rec.set_defaults(func=cmd_reconcile)
+
+    p_bronze = sub.add_parser("bronze", help="ingest + validate + reconcile + eda")
+    common(p_bronze)
+    p_bronze.add_argument("--force-refresh", action="store_true")
+    p_bronze.add_argument("--force", action="store_true")
+    p_bronze.add_argument("--accept-changed-source", action="store_true")
+    p_bronze.set_defaults(func=cmd_bronze)
+
+    p_status = sub.add_parser("status", help="recent runs + manifest")
+    p_status.add_argument("--limit", type=int, default=15)
+    p_status.set_defaults(func=cmd_status)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        settings = get_settings()
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    configure_logging(args.verbose, settings.logs_dir)
+    try:
+        settings.ensure_dirs()
+        return int(args.func(args, settings))
+    except KeyboardInterrupt:  # pragma: no cover - interactive
+        print("interrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

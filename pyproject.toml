@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meridian"
+version = "0.1.0"
+description = "Meridian — Retail Data & AI Platform on the Olist Brazilian e-commerce dataset"
+requires-python = "==3.11.*"
+readme = "README.md"
+
+[tool.setuptools]
+packages = ["src", "ingest", "ml", "genai", "app"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["dbt_project/target", "dbt_project/dbt_packages", "data", "reports", "logs", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM", "RET", "ARG", "PTH", "PL", "RUF"]
+ignore = [
+    "E501",   # line length handled by the formatter
+    "PLR0913", # many-argument pipeline functions are deliberate
+    "PLR2004", # magic values in SQL thresholds are readable
+    "PLR0915", # long report builders
+    "PLR0912", # orchestration branches
+    "PLR0911",
+    "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ARG001", "ARG002", "PLR2004", "S101", "B011", "PLR0915"]
+"src/eda.py" = ["PLR0915", "PLR0914"]
+"src/quality.py" = ["PLR0915"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "lakehouse: needs the real landed bronze data (data/lakehouse/bronze)",
+    "slow: long-running end-to-end checks",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:pandera.*",
+    "ignore::FutureWarning",
+]

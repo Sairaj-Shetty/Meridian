@@ -1,0 +1,23 @@
+2026-12-13 03:48:16,909 INFO    ingest.load_raw :: run acc-01: ingesting 9 dataset(s) into /tmp/meridian_acceptance/data/lakehouse/bronze
+2026-12-13 03:48:17,905 INFO    ingest.load_raw :: [customers] landed 99,441 rows in 1.0s
+2026-12-13 03:48:25,923 INFO    ingest.load_raw :: [geolocation] landed 1,000,163 rows in 8.0s
+2026-12-13 03:48:27,358 INFO    ingest.load_raw :: [order_items] landed 112,650 rows in 1.3s
+2026-12-13 03:48:28,285 INFO    ingest.load_raw :: [order_payments] landed 103,886 rows in 0.9s
+2026-12-13 03:48:29,473 INFO    ingest.load_raw :: [order_reviews] landed 99,224 rows in 1.2s
+2026-12-13 03:48:30,862 INFO    ingest.load_raw :: [orders] landed 99,441 rows in 1.4s
+2026-12-13 03:48:31,292 INFO    ingest.load_raw :: [products] landed 32,951 rows in 0.4s
+2026-12-13 03:48:31,367 INFO    ingest.load_raw :: [sellers] landed 3,095 rows in 0.1s
+2026-12-13 03:48:31,418 INFO    ingest.load_raw :: [category_translation] landed 71 rows in 0.1s
+
+run acc-01
+dataset             status            rows        checks    secs
+customers           succeeded       99,441         10/10   0.984
+geolocation         succeeded    1,000,163         10/10   8.001
+order_items         succeeded      112,650         14/14   1.271
+order_payments      succeeded      103,886         10/10   0.903
+order_reviews       succeeded       99,224         10/10    1.17
+orders              succeeded       99,441         13/13   1.362
+products            succeeded       32,951         10/10   0.404
+sellers             succeeded        3,095           8/8    0.07
+category_translationsucceeded           71           4/4   0.051
+total rows landed this run: 1,550,922 | unchanged: 0 | failed: 0
