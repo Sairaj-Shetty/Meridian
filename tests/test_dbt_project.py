@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.slow]
 
 PROJECT = REPO_ROOT / "dbt_project"
 RAW_DIR = REPO_ROOT / "data" / "raw"
-DBT = REPO_ROOT / ".venv" / "bin" / "dbt"
+DBT = shutil.which("dbt")
 
 
 def _copy_project(tmp_path: Path) -> Path:
@@ -38,7 +38,7 @@ def _copy_project(tmp_path: Path) -> Path:
 @pytest.fixture(scope="module")
 def scratch_environment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """A scratch data tree + dbt project + database, ingested with whichever raw data exists."""
-    if not DBT.is_file():
+    if not DBT:
         pytest.skip("dbt executable not found (run inside the project virtualenv)")
     root = tmp_path_factory.mktemp("dbt_e2e")
     raw = root / "data" / "raw"
