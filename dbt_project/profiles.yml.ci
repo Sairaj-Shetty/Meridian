@@ -1,0 +1,19 @@
+# Portable dbt profile for CI and for anyone who has not run the local bootstrap.
+#
+# `dbt_project/profiles.yml` is gitignored (it is machine-local, and the lakehouse docs point at a
+# database path relative to that file). Without a profile a fresh clone has no `meridian` target at
+# all, which is exactly what CI hit: `Could not find profile named 'meridian'`. This file is the
+# committed equivalent — same project, same schema, no absolute paths, database path from the
+# environment. Copy it into place:
+#
+#     cp dbt_project/profiles.yml.ci dbt_project/profiles.yml
+meridian:
+  target: "{{ env_var('MERIDIAN_TARGET', 'dev') }}"
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('MERIDIAN_DUCKDB_PATH', '../data/lakehouse/meridian.duckdb') }}"
+      threads: "{{ env_var('DBT_THREADS', '1') | int }}"
+      schema: main
+      settings:
+        memory_limit: '2GB'

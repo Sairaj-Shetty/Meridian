@@ -39,10 +39,14 @@ jobs:
       - name: Ruff (lint + import order + bugbear)
         run: ruff check --output-format=github .
 
-      - name: Pytest (fast suite, no lakehouse)
+      # `not lakehouse` is the real data exclusion. `not slow` matters just as much in this job:
+      # the dbt end-to-end tests are marked slow and run against the built lakehouse in the e2e
+      # job. Once `dbt` is on PATH (it is, after the install) those tests no longer self-skip, so
+      # without this they would build a 130 s scratch warehouse inside the 20-minute fast job.
+      - name: Pytest (fast suite, no lakehouse, no slow e2e)
         env:
           MERIDIAN_LOGS_DIR: ${{ github.workspace }}/logs
-        run: pytest -q -m "not lakehouse"
+        run: pytest -q -m "not lakehouse and not slow"
 
   # Full medallion build on real data. Requires the Olist CSVs as repo secrets (Kaggle licence
   # forbids committing them) and MERIDIAN_RUN_E2E=true, otherwise it self-skips with a message.

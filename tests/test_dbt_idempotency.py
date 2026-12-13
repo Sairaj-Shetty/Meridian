@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -18,6 +19,8 @@ from src.config import REPO_ROOT
 pytestmark = [pytest.mark.lakehouse, pytest.mark.slow]
 
 DB = REPO_ROOT / "data" / "lakehouse" / "meridian.duckdb"
+# Same resolution as tests/test_dbt_project.py: PATH first (CI), project virtualenv second.
+DBT_BIN = shutil.which("dbt") or str(REPO_ROOT / ".venv" / "bin" / "dbt")
 GOLD = "main_gold"
 
 
@@ -35,9 +38,9 @@ def _counts() -> dict[str, int]:
 def test_running_dbt_twice_does_not_duplicate_rows() -> None:
     if not DB.is_file():
         pytest.skip("lakehouse not built — run `python -m src.run_pipeline dbt`")
-    dbt = shutil.which("dbt")
-    if not dbt:
-        pytest.skip("dbt executable not found (use the project virtualenv)")
+    dbt = DBT_BIN
+    if not Path(dbt).is_file():
+        pytest.skip(f"dbt executable not found at {dbt}")
     project = REPO_ROOT / "dbt_project"
     try:
         before = _counts()
@@ -62,9 +65,9 @@ def test_full_refresh_reproduces_identical_row_counts() -> None:
     """A --full-refresh must land on exactly the same rows: no drift, no duplicates."""
     if not DB.is_file():
         pytest.skip("lakehouse not built")
-    dbt = shutil.which("dbt")
-    if not dbt:
-        pytest.skip("dbt executable not found")
+    dbt = DBT_BIN
+    if not Path(dbt).is_file():
+        pytest.skip(f"dbt executable not found at {dbt}")
     project = REPO_ROOT / "dbt_project"
     before = _counts()
     result = subprocess.run(

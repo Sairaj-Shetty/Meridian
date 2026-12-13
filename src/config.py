@@ -15,6 +15,7 @@ Design notes
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Final
@@ -84,6 +85,20 @@ class Settings:
     llm_provider: str = "auto"
 
     # ------------------------------------------------------------------ helpers
+    def ensure_dbt_profile(self) -> Path:
+        """Make sure ``dbt_project/profiles.yml`` exists; return its path.
+
+        The real profile is machine-local (gitignored) because it can point anywhere. A fresh
+        clone therefore has no ``meridian`` target, and dbt dies with `Could not find profile named
+        'meridian'` — which is what CI hit. The committed ``profiles.yml.ci`` is the portable
+        equivalent, so seeding from it is safe: it reads the database path from the environment.
+        """
+        profile = self.dbt_project_dir / "profiles.yml"
+        template = self.dbt_project_dir / "profiles.yml.ci"
+        if not profile.is_file() and template.is_file():
+            shutil.copy2(template, profile)
+        return profile
+
     def ensure_dirs(self) -> None:
         """Create every directory the platform writes to (idempotent)."""
         for path in (

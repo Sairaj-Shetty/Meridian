@@ -22,7 +22,10 @@ pytestmark = [pytest.mark.slow]
 
 PROJECT = REPO_ROOT / "dbt_project"
 RAW_DIR = REPO_ROOT / "data" / "raw"
-DBT = shutil.which("dbt")
+# Prefer whatever `dbt` is on PATH (CI installs it into the runner's environment); otherwise fall
+# back to the project virtualenv, so `.venv/bin/python -m pytest` finds it without `source
+# activate`. Skipping these tests silently would hide the only end-to-end proof that the SQL runs.
+DBT = shutil.which("dbt") or str(REPO_ROOT / ".venv" / "bin" / "dbt")
 
 
 def _copy_project(tmp_path: Path) -> Path:
@@ -38,15 +41,20 @@ def _copy_project(tmp_path: Path) -> Path:
 @pytest.fixture(scope="module")
 def scratch_environment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """A scratch data tree + dbt project + database, ingested with whichever raw data exists."""
-    if not DBT:
-        pytest.skip("dbt executable not found (run inside the project virtualenv)")
+    if not Path(DBT).is_file():
+        pytest.skip(f"dbt executable not found at {DBT} (pip install -r requirements-dev.txt)")
     root = tmp_path_factory.mktemp("dbt_e2e")
     raw = root / "data" / "raw"
-    if RAW_DIR.is_dir() and any(RAW_DIR.glob("*.csv")):
+    real_data = RAW_DIR.is_dir() and any(RAW_DIR.glob("*.csv"))
+    if real_data:
         shutil.copytree(RAW_DIR, raw)
-    else:  # pragma: no cover - CI without Kaggle secrets still proves the SQL compiles & runs
+    else:
+        # CI without Kaggle secrets still proves every model compiles and runs. The fixture is
+        # contract-valid but deliberately tiny (3 rows), and the row floors in src/contracts.py
+        # exist precisely to reject a file that small — so they are relaxed for this ingest only,
+        # exactly as tests/conftest.py:patched_min_rows does for the unit tests. The floors
+        # themselves stay covered by tests/test_ingestion.py against a truncated real file.
         write_synthetic_csvs(raw)
-    # synthetic data has far fewer rows than the volume guard expects -> rebuild the manifest
     settings = get_settings()
     from dataclasses import replace
 
@@ -63,7 +71,24 @@ def scratch_environment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
         dbt_project_dir=_copy_project(root),
     )
     settings.ensure_dirs()
-    summary = ingest_all(settings=settings, run_id="dbt-e2e-ingest", force=True)
+    settings.ensure_dbt_profile()  # profiles.yml is gitignored; seed it from profiles.yml.ci
+    if real_data:
+        summary = ingest_all(settings=settings, run_id="dbt-e2e-ingest", force=True)
+    else:
+        from dataclasses import replace as _replace
+
+        from ingest import load_raw
+        from src import contracts
+
+        relaxed = tuple(_replace(spec, min_rows=1) for spec in contracts.DATASETS)
+        saved = (contracts.DATASETS, contracts.DATASETS_BY_NAME, load_raw.DATASETS)
+        contracts.DATASETS = relaxed
+        contracts.DATASETS_BY_NAME = {spec.name: spec for spec in relaxed}
+        load_raw.DATASETS = relaxed
+        try:
+            summary = ingest_all(settings=settings, run_id="dbt-e2e-ingest", force=True)
+        finally:
+            contracts.DATASETS, contracts.DATASETS_BY_NAME, load_raw.DATASETS = saved
     assert summary.ok, [o.message for o in summary.failed]
     return {"root": root, "settings": settings, "project": settings.dbt_project_dir}
 
