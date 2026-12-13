@@ -1,0 +1,55 @@
+version: 2
+
+sources:
+  # Bronze is produced by `python -m src.run_pipeline ingest`; dbt only reads it.
+  # Each view exposes the raw source columns exactly as landed (immutable, all strings),
+  # which is why every staging model starts with an explicit cast.
+  - name: bronze
+    description: >
+      Immutable landing zone. One view per Olist CSV, created over the Parquet artefacts in
+      `data/lakehouse/bronze/`. Rows are byte-for-byte what the source published; lineage
+      (run_id, sha256, row_count) lives in `main.ingest_manifest` and `main.pipeline_runs`.
+    schema: bronze
+    tables:
+      - name: customers
+        description: Order-level customer records (customer_id is per order; customer_unique_id is the person).
+        columns:
+          - name: customer_id
+            tests: [not_null, unique]
+          - name: customer_unique_id
+            tests: [not_null]
+      - name: geolocation
+        description: Zip-prefix centroids; ~52 rows per zip, no natural key.
+      - name: order_items
+        description: Order lines (order_id, order_item_id) with price, freight, product and seller.
+      - name: order_payments
+        description: Payment instalments per order; an order can be split across payment types.
+      - name: order_reviews
+        description: Satisfaction surveys; review_id repeats across orders.
+      - name: orders
+        description: Order header with the five lifecycle timestamps.
+        columns:
+          - name: order_id
+            tests: [not_null, unique]
+      - name: products
+        description: Product catalogue with Portuguese category names and dimensions.
+        columns:
+          - name: product_id
+            tests: [not_null, unique]
+      - name: sellers
+        description: Seller directory with zip prefix and state.
+        columns:
+          - name: seller_id
+            tests: [not_null, unique]
+      - name: category_translation
+        description: Portuguese -> English category mapping (71 of the 73 observed categories).
+
+  # DataOps metadata written by the ingestion CLI (also mirrored to Supabase; DECISIONS 0007).
+  - name: metadata
+    description: Pipeline bookkeeping tables owned by `src/db.py`.
+    schema: main
+    tables:
+      - name: pipeline_runs
+        description: Append-only run ledger (stage, rows_in/out, checks passed/failed, status).
+      - name: ingest_manifest
+        description: One row per accepted dataset with the source sha256 and row count.

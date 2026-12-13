@@ -20,13 +20,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ingest.load_raw import IngestionError, IngestionSummary, ensure_raw_files, ingest_all
-from src import db, eda, quality
+from src import db, docs, eda, quality, reconcile
 from src.config import ConfigError, Settings, get_settings
 from src.contracts import DATASETS
 
@@ -171,6 +172,69 @@ def cmd_reconcile(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if report.ok else 1
 
 
+def cmd_dbt(args: argparse.Namespace, settings: Settings) -> int:
+    """Run the dbt ELT (silver -> gold), then the layer reconciliation.
+
+    Uses `dbt build` so models, schema tests and custom business tests run in one pass and the
+    command fails if any test fails (the quality gate CI depends on).
+    """
+    import shutil
+    import subprocess
+
+    dbt_bin = shutil.which("dbt") or str(Path(sys.executable).parent / "dbt")
+    project_dir = settings.repo_root / "dbt_project"
+    env = {
+        **os.environ,
+        "MERIDIAN_DUCKDB_PATH": str(settings.duckdb_path),
+        # dbt thread count: serial execution is deliberately slow-but-safe for a single-writer
+        # DuckDB file. Tests are cheap; model builds are seconds. Exposed for CI tuning.
+        "DBT_THREADS": os.getenv("DBT_THREADS", "4"),
+    }
+    command = [dbt_bin, "build", "--profiles-dir", str(project_dir), "--project-dir", str(project_dir)]
+    if getattr(args, "full_refresh", False):
+        command += ["--full-refresh", "--no-partial-parse"]
+    if getattr(args, "select", None):
+        command += ["--select", args.select]
+    print("$ " + " ".join(command))
+    completed = subprocess.run(command, cwd=project_dir, env=env, check=False)
+    if completed.returncode != 0:
+        print("dbt build failed — see the log above", file=sys.stderr)
+        return completed.returncode
+    return cmd_reconcile_layers(args, settings)
+
+
+def cmd_reconcile_layers(args: argparse.Namespace, settings: Settings) -> int:
+    """bronze -> silver -> gold reconciliation report."""
+    run_id = getattr(args, "run_id", None) or _new_run_id()
+    conn = db.connect(settings=settings)
+    try:
+        report = reconcile.build_report(conn, run_id)
+        path = reconcile.write_report(report, settings.reports_dir / "reconciliation.md")
+    finally:
+        conn.close()
+    print(f"layer reconciliation -> {path} ({sum(1 for c in report.checks if c.ok)}/{len(report.checks)} ok)")
+    for failure in report.failures:
+        print(f"  UNRECONCILED {failure.layer}.{failure.dataset}: {failure.explanation}", file=sys.stderr)
+    return 0 if report.ok else 1
+
+
+def cmd_docs(args: argparse.Namespace, settings: Settings) -> int:
+    """Generate the gold data dictionary and the dbt lineage graph."""
+    run_id = getattr(args, "run_id", None) or _new_run_id()
+    manifest = settings.repo_root / "dbt_project" / "target" / "manifest.json"
+    conn = db.connect(settings=settings)
+    try:
+        relations = docs.build_dictionary(conn, manifest)
+        edges = docs.build_lineage(manifest)
+    finally:
+        conn.close()
+    dictionary = docs.write_dictionary(relations, settings.repo_root / "docs" / "data_dictionary.md", run_id=run_id)
+    lineage = docs.write_lineage(edges, settings.repo_root / "docs" / "lineage.md", run_id=run_id)
+    print(f"data dictionary -> {dictionary} ({len(relations)} relations)")
+    print(f"lineage         -> {lineage} ({len(edges)} edges)")
+    return 0 if relations and edges else 1
+
+
 def cmd_bronze(args: argparse.Namespace, settings: Settings) -> int:
     """The Phase-1 gate: ingest -> validate -> reconcile -> eda. Stops at the first failure."""
     exit_code = cmd_ingest(args, settings)
@@ -248,6 +312,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_bronze.add_argument("--force", action="store_true")
     p_bronze.add_argument("--accept-changed-source", action="store_true")
     p_bronze.set_defaults(func=cmd_bronze)
+
+    p_dbt = sub.add_parser("dbt", help="run dbt build (silver + gold) then reconcile layers")
+    common(p_dbt)
+    p_dbt.add_argument("--full-refresh", action="store_true", help="rebuild incremental facts")
+    p_dbt.add_argument("--select", default=None, help="dbt node selection (default: everything)")
+    p_dbt.set_defaults(func=cmd_dbt)
+
+    p_layers = sub.add_parser("reconcile-layers", help="bronze -> silver -> gold reconciliation")
+    common(p_layers)
+    p_layers.set_defaults(func=cmd_reconcile_layers)
+
+    p_docs = sub.add_parser("docs", help="gold data dictionary + dbt lineage")
+    common(p_docs)
+    p_docs.set_defaults(func=cmd_docs)
 
     p_status = sub.add_parser("status", help="recent runs + manifest")
     p_status.add_argument("--limit", type=int, default=15)
