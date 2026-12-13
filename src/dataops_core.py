@@ -321,7 +321,12 @@ def _gate_contracts_files(settings: Settings, report: GateReport) -> None:
     from src.contracts import DATASETS
 
     missing = [spec.name for spec in DATASETS if not (settings.bronze_dir / f"{spec.name}.parquet").is_file()]
-    if missing:
+    has_bronze = settings.bronze_dir.is_dir() and any(settings.bronze_dir.glob("*.parquet"))
+    if missing and not has_bronze:
+        # A checkout with no data at all: report the artefact as absent, not as corrupt. This is the
+        # `skipped` case the report explicitly refuses to count as a pass.
+        report.add(Check("bronze.artefacts", "skipped", "no bronze layer on disk (bare checkout)", group="data"))
+    elif missing:
         report.add(Check("bronze.artefacts", "critical", f"missing parquet: {missing[:4]}", value=missing, group="data"))
     else:
         report.add(Check("bronze.artefacts", "ok", f"{len(DATASETS)} parquet artefacts present", group="data"))
@@ -335,6 +340,8 @@ def _gate_contracts_files(settings: Settings, report: GateReport) -> None:
     ]
     if sidecar_bad:
         report.add(Check("bronze.checksums", "critical", f"checksum mismatch: {sidecar_bad[:4]}", value=sidecar_bad, group="data"))
+    elif not has_bronze:
+        report.add(Check("bronze.checksums", "skipped", "no bronze layer on disk (bare checkout)", group="data"))
     else:
         report.add(Check("bronze.checksums", "ok", "every sidecar matches its parquet file", group="data"))
 

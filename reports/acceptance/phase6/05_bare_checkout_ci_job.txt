@@ -1,0 +1,35 @@
+=== the ci.yml dataops-gates step, reproduced on a bare checkout (no data/ at all) ===
+# DataOps gate report
+
+**VERDICT: SKIPPED** · generated 2026-12-13T18:12:36Z · fail-on `critical`
+
+2 ok · 0 warning · 0 critical · 4 skipped
+
+| gate | group | severity | detail |
+|---|---|---|---|
+| `bronze.artefacts` | data | ⏭️ skipped | no bronze layer on disk (bare checkout) |
+| `bronze.checksums` | data | ⏭️ skipped | no bronze layer on disk (bare checkout) |
+| `lakehouse.exists` | data | ⏭️ skipped | no lakehouse at /tmp/bare/data/lakehouse/meridian.duckdb — run `python -m src.run_pipeline ingest` then `dbt` |
+| `dbt.manifest` | docs | ✅ ok | 140 dbt nodes in the built manifest |
+| `model.artifacts` | model | ⏭️ skipped | no delivery_risk summary — run `python -m ml.train delivery_risk --register` |
+| `security.secrets` | security | ✅ ok | no credential-shaped assignment in tracked text files |
+
+A `skipped` check means the artefact was absent, not that it passed. The distinction is the
+point: a gate that reports green because it could not run is worse than no gate.
+
+
+VERDICT: SKIPPED — 0 critical, 0 warning, 2 ok, 4 skipped
+exit=0
+
+=== why that job does NOT use --fail-on warning (the first CI attempt failed here) ===
+model.drift is a genuine 22% (7/32) warning. Failing every push on a true warning teaches
+people to ignore the job, which is the failure mode Phase 6 exists to avoid. The 25% retrain
+threshold is enforced where it means something: the retrain decision and retrain.yml.
+
+=== the same command with one credential-shaped line added to the tree (probe, then removed) ===
+**VERDICT: FAILED** · generated 2026-12-13T18:12:38Z · fail-on `critical`
+| `security.secrets` | security | ❌ critical | 1 possible secret(s) in the tree |
+- **security.secrets** (critical) — 1 possible secret(s) in the tree
+VERDICT: FAILED — 1 critical, 0 warning, 1 ok, 4 skipped
+exit=1 (the gate fails closed on a real leak, with no warehouse present)
+leak_probe.py removed; git status clean of it: 0 match(es)

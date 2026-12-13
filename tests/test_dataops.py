@@ -314,6 +314,17 @@ def test_cli_gate_allow_missing_does_not_fail_on_a_bare_checkout(monkeypatch, te
     report = ops.run_gates(settings=test_settings, allow_missing=True)
     assert any(c.name == "lakehouse.exists" and c.severity == "skipped" for c in report.checks)
     assert any(c.name == "security.secrets" for c in report.checks), "repo gates still ran"
+    # No bronze layer at all is *skipped*, not a critical "corrupt bronze" — and still not a pass.
+    assert any(c.name == "bronze.artefacts" and c.severity == "skipped" for c in report.checks)
+    assert report.counts()["skipped"] >= 2
+
+
+def test_bare_checkout_reports_skipped_but_does_not_fail(test_settings) -> None:
+    """The CI job that runs on a bare checkout must be green *and* honest about having no data."""
+    test_settings.duckdb_path.unlink(missing_ok=True)
+    report = ops.run_gates(settings=test_settings, allow_missing=True, fail_on="critical")
+    assert report.passed is True
+    assert report.counts()["ok"] >= 1, "the secret scan is a real check, not a skip"
 
 
 def test_cli_freshness_exit_code_tracks_the_verdict(monkeypatch, test_settings) -> None:

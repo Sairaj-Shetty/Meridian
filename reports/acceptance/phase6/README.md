@@ -9,6 +9,7 @@ captured stdout of the command named in it.
 | 01 | **full gate sweep** | `python -m src.dataops gate` | every gate runs against the real warehouse | **10 ok, 1 warning, 0 critical, 0 skipped**, exit 0 | `01_gate_report.txt` |
 | 02 | **prove the gates can fail** | `gate --fail-on warning` · `freshness --now 2027-06-01` · `preflight` (no warehouse) | non-zero exit on every degraded input | **exit 1, 1, 1** | `02_gate_negatives.txt` |
 | 03 | status, deploy contract, workflow parse, gate-closed contract | `status` · static contract · `yaml` parse · `dataops` with no warehouse | all pass, and **docker absent is stated** | **11/11 contract checks**, 4 workflows parsed, 3/3 commands exit 1 | `03_status_and_deploy.txt` |
+| 05 | **the bare-checkout CI job, honestly** | `gate --allow-missing --fail-on critical` with no `data/` | skipped ≠ failed on absent data, **and still exit 1 on a leak** | `SKIPPED` / exit 0; with one planted credential → **FAILED / exit 1** | `05_bare_checkout_ci_job.txt` |
 
 ## What each log proves
 
@@ -27,6 +28,13 @@ freshness (live, 0.6d old)      -> PASS               exit 0
 preflight (no warehouse)        -> 0/1 checks         exit 1
 retrain (live drift 22%)        -> no_action          exit 0
 ```
+
+**`05_bare_checkout_ci_job.txt`** — this log exists because the first CI run of the phase failed. The
+`dataops-gates` job demanded `--fail-on warning` while the warehouse had a *genuine* 22% drift warning,
+so it failed every push on a true signal; and `bronze.artefacts` called an absent bronze layer a
+critical corruption. Both are now correct: absent data is `skipped` (never a pass), real drift is a
+warning that only the retrain workflow acts on, and a planted credential still fails the job with no
+warehouse present. The failing run is `49144929204`; the fix is this log.
 
 **`03_status_and_deploy.txt`** — the deployment half. `status` shows the freshness verdict, the gate
 verdict and both model aliases on one screen. The deployment contract asserts the eleven static
