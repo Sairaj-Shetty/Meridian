@@ -36,6 +36,9 @@ yet implemented — the phase is named).
 | 0028 | Point-in-time features and a leakage guard, not a comment | Accepted — implemented | 4 |
 | 0029 | Select on validation at a capacity, score test once | Accepted — implemented | 4 |
 | 0030 | Two models, one of them honestly undeliverable | Accepted — implemented | 4 |
+| 0031 | Generated SQL is parsed, not regex-checked, and the guard is total | Accepted — implemented | 5 |
+| 0032 | The offline provider is the eval baseline; LLM quality is not claimed unmeasured | Accepted — implemented | 5 |
+| 0033 | Business identifiers are queryable, person identifiers are not | Accepted — implemented | 5 |
 
 ---
 
@@ -605,3 +608,72 @@ being able to see.
 
 **Consequences.** A reviewer sees a failed model reported as a failure. The alternative — quietly
 dropping it, or presenting its ranking as advice — is how ML dashboards lose trust.
+
+---
+
+## 0031 — Generated SQL is parsed, not regex-checked, and the guard is total
+
+**Status:** Accepted — implemented in `genai/sql_guard.py`
+
+**Context.** Ask Meridian lets a model write SQL against a warehouse. `if "drop" in sql.lower()` is
+the obvious defence and it is worse than useless: `DrOp` defeats it, `SELECT 1; DROP TABLE x` defeats
+it, a comment defeats it, and it gives false confidence to everyone who reads the code.
+
+**Decision.**
+
+1. **Parse, then allow-list.** sqlglot parses the text; the guard walks the AST for statement count
+   and type, every relation, every column, and every function. Three statements is an error even when
+   the second one is harmless.
+2. **Validate columns against the live catalogue**, so a hallucinated column is a readable refusal
+   rather than a binder exception.
+3. **The guard is total.** `execute()` accepts a `GuardedQuery`, not a string; the only path to the
+   database is `validate() → execute()`. There is no "trusted" bypass for tests or the app.
+4. **Bounds are part of the guard**: a missing `LIMIT` is injected, an oversized one rewritten, the
+   connection is read-only, and the query runs on a worker thread with a deadline (DuckDB's `interrupt`
+   is read-only in Python, so the caller stops waiting rather than pretending it can cancel).
+5. **Attack it on purpose.** `python -m src.run_pipeline guards` runs 14 hostile inputs and exits
+   non-zero if any executes. A control that cannot fail is documentation.
+
+**Consequences.** Every prompt/guard change is measured, not argued. The refused-attack table is in
+`reports/acceptance/phase5/guards.log`, and `tests/test_genai.py` fails the build if any attack gets
+through or gets refused for the wrong reason.
+
+---
+
+## 0032 — The offline provider is the eval baseline; LLM quality is not claimed unmeasured
+
+**Status:** Accepted — implemented in `genai/providers.py`
+
+**Context.** No LLM credential exists in this environment. The tempting move is to describe the
+assistant as if an LLM were driving it, quote the golden-set score, and let the reader assume it
+measures model quality. That is the same dishonesty the churn model in Phase 4 was built to avoid.
+
+**Decision.** Ship four providers — Gemini, Hugging Face, Ollama and a deterministic rule engine — and
+make the rule engine the one every measured number is produced by. State, in the README, on the page
+and in the scorecard, which provider produced which number.
+
+**Consequences.** The 30/30 golden score is a statement about the *pipeline* (retrieval, guard,
+execution, verification, logging), not about a model's language understanding. The held-out paraphrase
+set — written after routing was frozen, run once — scores **2/8**, and that is the number the summary
+leads with. An LLM provider will beat it; the plumbing to measure that already exists, and the prompt
+already contains the generated schema and all 33 metric definitions.
+
+---
+
+## 0033 — Business identifiers are queryable, person identifiers are not
+
+**Status:** Accepted — implemented in `genai/catalog.py`, `genai/sql_guard.py`
+
+**Context.** The first draft blocked *all* identifier columns from being projected. That is a clean
+rule and it broke a real question: "which sellers ship after their deadline most often?" — a
+legitimate operational query whose honest answer names sellers. Refusing it produces an
+obscurely-aggregated answer ("85 sellers flagged") that nobody can act on.
+
+**Decision.** Split the set. `customer_unique_id`, `customer_id`, `order_id` and `customer_key`
+identify a natural person or a single transaction and cannot be projected; they remain legal inside
+an aggregate. `seller_key`, `seller_id`, `product_key`, `product_id` identify a business or a product,
+are surrogate keys rather than contactable identities, and may be group keys.
+
+**Consequences.** The distinction is the one GDPR itself draws, and it is stated in code with the
+reason attached so the next person does not "fix" it. PII columns (zip prefixes, city, coordinate
+samples) remain blocked outright — a seller *name* is not a seller *address*.

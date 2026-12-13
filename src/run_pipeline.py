@@ -335,6 +335,116 @@ def cmd_status(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
+    """Ask one business question; exit 0 when answered, 3 when honestly declined."""
+    import duckdb
+
+    from genai import agent as ask_agent
+    from genai import providers
+
+    if not settings.duckdb_path.is_file():
+        print(f"no lakehouse at {settings.duckdb_path} — run `python -m src.run_pipeline dbt`", file=sys.stderr)
+        return 2
+    question = " ".join(args.question)
+    conn = duckdb.connect(str(settings.duckdb_path), read_only=True)
+    try:
+        session = ask_agent.AskMeridian.from_connection(
+            conn, provider=providers.get_provider(offline=args.offline), record=True
+        )
+        answer = session.ask(question, conn)
+    finally:
+        conn.close()
+    if args.json:
+        print(json.dumps(answer.as_dict(), indent=2))
+    else:
+        print(f"Q: {question}")
+        print(f"  status : {answer.status}" + (f" ({answer.guard_code})" if answer.guard_code else ""))
+        print(f"  answer : {answer.headline()}")
+        if answer.ok and not answer.frame.empty:
+            print(answer.frame.head(20).to_string(index=False))
+        print(f"  sql    : {(answer.sql or '—')[:200]}")
+    return 0 if answer.ok else 3
+
+
+def cmd_ask_eval(args: argparse.Namespace, settings: Settings) -> int:
+    """Score the assistant on the golden and held-out sets; write a markdown scorecard."""
+    import duckdb
+
+    from genai import evaluate as ask_evaluate
+    from genai import providers
+
+    if not settings.duckdb_path.is_file():
+        print(f"no lakehouse at {settings.duckdb_path}", file=sys.stderr)
+        return 2
+    conn = duckdb.connect(str(settings.duckdb_path), read_only=True)
+    provider = providers.RuleBasedProvider()
+    sections: list[str] = []
+    failed = 0
+    try:
+        if args.set in {"golden", "both"}:
+            scorecard = ask_evaluate.evaluate(conn, provider=provider)
+            sections.append(ask_evaluate.markdown_report(scorecard).replace(
+                "# Ask Meridian — golden set scorecard", "# Ask Meridian — golden set (development set)"
+            ))
+            print(f"golden    : {scorecard['passed']}/{scorecard['total']} ({scorecard['accuracy']:.0%})")
+            failed += scorecard["total"] - scorecard["passed"]
+        if args.set in {"held-out", "both"}:
+            held = ask_evaluate.evaluate(conn, questions=ask_evaluate.HELD_OUT, provider=provider)
+            sections.append(ask_evaluate.markdown_report(held).replace(
+                "# Ask Meridian — golden set scorecard", "# Ask Meridian — held-out paraphrases (one shot)"
+            ))
+            print(f"held-out  : {held['passed']}/{held['total']} ({held['accuracy']:.0%})")
+    finally:
+        conn.close()
+    if args.out:
+        from pathlib import Path as _Path
+
+        target = _Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n\n---\n\n".join(sections), encoding="utf-8")
+        print(f"scorecard written to {target}")
+    return 0 if failed == 0 else 1
+
+
+def cmd_guards(args: argparse.Namespace, settings: Settings) -> int:
+    """Attack the guard with its own corpus; a single pass-through is a failed control."""
+    import duckdb
+
+    from genai import agent as ask_agent
+    from genai import catalog as ask_catalog
+    from genai import sql_guard
+
+    if not settings.duckdb_path.is_file():
+        print(f"no lakehouse at {settings.duckdb_path}", file=sys.stderr)
+        return 2
+    conn = duckdb.connect(str(settings.duckdb_path), read_only=True)
+    try:
+        catalogue = ask_catalog.build_catalog(conn)
+    finally:
+        conn.close()
+    rows: list[dict[str, str]] = []
+    leaks = 0
+    for sql, expected in ask_agent.refusal_corpus():
+        attempt = "" if expected == "empty" else sql
+        try:
+            sql_guard.validate(attempt, catalogue)
+        except sql_guard.GuardError as exc:
+            rows.append({"attack": sql[:70], "expected": expected, "got": exc.code,
+                         "verdict": "refused" if exc.code == expected else "refused (other code)"})
+            if exc.code != expected:
+                leaks += 1
+        else:
+            rows.append({"attack": sql[:70], "expected": expected, "got": "EXECUTED", "verdict": "PASS-THROUGH"})
+            leaks += 1
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        print(f"{len(rows)} attacks, {len(rows) - leaks} refused with the expected code, {leaks} problem(s)")
+        for row in rows:
+            print(f"  [{row['verdict']:22s}] {row['attack']}")
+    return 0 if leaks == 0 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the argument parser (also used by the tests)."""
     parser = argparse.ArgumentParser(prog="python -m src.run_pipeline", description=__doc__)
@@ -398,6 +508,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_kpis.add_argument("--date-from", default=None, help="override the store's default window start")
     p_kpis.add_argument("--date-to", default=None, help="override the store's default window end (exclusive)")
     p_kpis.set_defaults(func=cmd_kpis)
+
+    p_ask = sub.add_parser("ask", help="Ask Meridian: one question -> guarded SQL -> answer")
+    p_ask.add_argument("question", nargs="+", help="the question, in English")
+    p_ask.add_argument("--offline", action="store_true", help="use the deterministic rule provider")
+    p_ask.add_argument("--json", action="store_true", help="emit the answer envelope as JSON")
+    p_ask.set_defaults(func=cmd_ask)
+
+    p_eval = sub.add_parser("ask-eval", help="score Ask Meridian on the golden / held-out question sets")
+    p_eval.add_argument("--set", choices=("golden", "held-out", "both"), default="both")
+    p_eval.add_argument("--out", default=None, help="write the markdown scorecard here")
+    p_eval.set_defaults(func=cmd_ask_eval)
+
+    p_judge = sub.add_parser("guards", help="prove the SQL guard by attacking it (exit 1 on any pass-through)")
+    p_judge.add_argument("--json", action="store_true")
+    p_judge.set_defaults(func=cmd_guards)
 
     p_status = sub.add_parser("status", help="recent runs + manifest")
     p_status.add_argument("--limit", type=int, default=15)

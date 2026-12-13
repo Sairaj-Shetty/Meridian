@@ -149,6 +149,25 @@ jobs:
       - name: Models page renders headless (AppTest)
         run: pytest -q tests/test_ml.py -k "page"
 
+      # Phase 5 gate: the SQL guard must refuse its whole hostile corpus, with the expected code for
+      # each. A pass-through is a security failure, so the command itself exits non-zero.
+      - name: SQL guard refuses every hostile input
+        run: |
+          python -m src.run_pipeline guards | tee guards.log
+          grep -q "0 problem(s)" guards.log
+
+      # Phase 5 gate: the assistant must still answer its golden set. Cheap, offline and exact —
+      # this is a regression gate on routing, not a model-quality benchmark.
+      - name: Golden question set still scores 30/30
+        run: |
+          python -m src.run_pipeline ask-eval --set golden --out reports/genai/scorecard.md | tee eval.log
+          grep -q "golden    : 30/30" eval.log
+
+      # Phase 5 gate: the new pages must render headless, in user order (the Ask page second — that
+      # ordering is what caught the shared-connection bug).
+      - name: Ask Meridian and Governance pages render headless
+        run: pytest -q tests/test_genai.py -k "page"
+
       - name: Upload reports and docs
         if: always()
         uses: actions/upload-artifact@v4
@@ -159,6 +178,7 @@ jobs:
             reports/*.json
             reports/figures/
             reports/ml/
+            reports/genai/
             reports/kpi_sweep.md
             docs/*.md
             dbt_project/target/manifest.json

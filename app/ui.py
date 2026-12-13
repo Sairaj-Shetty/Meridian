@@ -10,6 +10,7 @@ the same formatting logic backs the CSV export, the tests and the page rendering
 
 from __future__ import annotations
 
+import contextlib
 import html
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -75,6 +76,49 @@ class AppData:
         return True
 
 
+#: Every connection the app has opened through :func:`cached_connection`, so a caller (a test, or a
+#: clean shutdown) can close them. DuckDB allows one read-write handle per file and refuses a
+#: read-only handle alongside a writer, so a leaked app connection breaks any later pipeline run.
+_OPEN_CONNECTIONS: list[duckdb.DuckDBPyConnection] = []
+#: One-element holder so the lazily-built decorator can be stored without a `global` reassignment.
+_CACHE_HOLDER: dict[str, Any] = {}
+
+
+def cached_connection() -> duckdb.DuckDBPyConnection:
+    """The app's shared read-only connection, cached for the life of the process.
+
+    ``st.cache_resource`` is applied lazily because ``app/ui.py`` is imported by tests that never
+    start a Streamlit runtime — importing streamlit at module scope would make the helper unusable
+    exactly where it is most needed.
+    """
+    import streamlit as st
+
+    if "cache" not in _CACHE_HOLDER:
+        _CACHE_HOLDER["cache"] = st.cache_resource(show_spinner=False)(_open_and_track)
+    return _CACHE_HOLDER["cache"]()
+
+
+def _open_and_track() -> duckdb.DuckDBPyConnection:
+    return connect_read_only()
+
+
+def release_cached_connections() -> None:
+    """Drop the cache and close every handle the app opened.
+
+    Called by the test suite after any page rendering, and available to a shutdown hook. Without it,
+    an AppTest run leaves a read-only handle open and the next write to the lakehouse fails with
+    ``Can't open a connection to same database file with a different configuration``.
+    """
+    cache = _CACHE_HOLDER.pop("cache", None)
+    if cache is not None:  # pragma: no cover - clearing outside a Streamlit runtime must not raise
+        with contextlib.suppress(Exception):
+            cache.clear()
+    while _OPEN_CONNECTIONS:
+        connection = _OPEN_CONNECTIONS.pop()
+        with contextlib.suppress(duckdb.Error):  # pragma: no cover - already closed
+            connection.close()
+
+
 def connect_read_only() -> duckdb.DuckDBPyConnection:
     """Open the lakehouse read-only; the app must never be able to write."""
     path = db_path()
@@ -83,7 +127,12 @@ def connect_read_only() -> duckdb.DuckDBPyConnection:
             f"No lakehouse at {path}. Build it with:\n\n"
             "  python -m src.run_pipeline ingest\n  python -m src.run_pipeline dbt"
         )
-    return duckdb.connect(str(path), read_only=True)
+    connection = duckdb.connect(str(path), read_only=True)
+    # Tracked so release_cached_connections() can close it: a read-only handle left open in this
+    # process blocks any later writer ("different configuration"), which is how an AppTest run used
+    # to break the lakehouse suite that ran after it.
+    _OPEN_CONNECTIONS.append(connection)
+    return connection
 
 
 # ------------------------------------------------------------------------------- formatting
