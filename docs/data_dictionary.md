@@ -1,6 +1,6 @@
 # Meridian — gold layer data dictionary
 
-*Generated* 2026-12-13 04:06 UTC · *run* `20261213T040628Z-f0257f`
+*Generated* 2026-12-13 04:18 UTC · *run* `phase2-evidence-05`
 
 9 relations · 151 columns · 46 columns carry a business description (30%). Descriptions come from `dbt_project/models/gold/schema.yml`; row counts and types are read from the live warehouse.
 
