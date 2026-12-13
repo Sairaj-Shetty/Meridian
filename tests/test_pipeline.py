@@ -75,3 +75,26 @@ def test_ingestion_summary_helpers(synthetic_raw: Path, test_settings) -> None:
         "customers", "geolocation", "order_items", "order_payments", "order_reviews",
         "orders", "products", "sellers", "category_translation",
     }  # fmt: skip
+
+
+def test_a_fresh_clone_gets_a_dbt_profile(tmp_path, test_settings) -> None:
+    """`profiles.yml` is gitignored, so a clean checkout has no `meridian` target at all.
+
+    This is not hypothetical: CI failed with `Could not find profile named 'meridian'` until the
+    committed `profiles.yml.ci` was seeded into place by `Settings.ensure_dbt_profile`.
+    """
+    from dataclasses import replace
+
+    project = tmp_path / "dbt_project"
+    project.mkdir()
+    (project / "profiles.yml.ci").write_text("meridian:\n  target: dev\n", encoding="utf-8")
+    settings = replace(test_settings, dbt_project_dir=project)
+
+    seeded = settings.ensure_dbt_profile()
+    assert seeded == project / "profiles.yml"
+    assert seeded.is_file(), "a missing profile must be seeded from the committed template"
+
+    # An operator's real profile is never overwritten.
+    seeded.write_text("meridian:\n  target: local-edit\n", encoding="utf-8")
+    settings.ensure_dbt_profile()
+    assert "local-edit" in seeded.read_text(encoding="utf-8")

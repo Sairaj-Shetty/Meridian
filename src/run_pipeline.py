@@ -183,6 +183,7 @@ def cmd_dbt(args: argparse.Namespace, settings: Settings) -> int:
 
     dbt_bin = shutil.which("dbt") or str(Path(sys.executable).parent / "dbt")
     project_dir = settings.dbt_project_dir
+    settings.ensure_dbt_profile()  # a fresh clone has no gitignored profiles.yml
     env = {
         **os.environ,
         "MERIDIAN_DUCKDB_PATH": str(settings.duckdb_path),

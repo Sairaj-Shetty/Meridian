@@ -263,3 +263,76 @@ models:
         tests: [not_null]
       - name: weight_band
         description: Product weight band at the time of sale (denormalised for slicing).
+
+  # ---------------------------------------------------------------------------------------------
+  # ML feature tables (Phase 4).
+  #
+  # These are gold relations like any other: they carry a documented grain (the governance test
+  # enforces it) and they are the ONLY place features are defined (DECISIONS 0013). Anything that
+  # ends in `_target` is a label and is excluded from the feature matrix by ml/features.py.
+  # ---------------------------------------------------------------------------------------------
+
+  - name: ml_delivery_risk_features
+    description: >-
+      **Grain: one row per order** (one row per delivery decision, 99,281 approved orders).
+      Training/scoring table for the late-delivery-risk model. Every feature is knowable at
+      `decision_ts` (approval): nothing about the carrier hand-off, delivery or review enters the
+      feature set, and seller/customer history is aggregated over orders purchased strictly earlier.
+      Labels: `is_late_target`, `delivery_days_target`, `review_score_target`, `low_review_target`.
+    columns:
+      - name: order_id
+        description: Natural key; one row per order. Never a feature.
+        tests: [not_null, unique]
+      - name: decision_ts
+        description: The point in time the features describe (approval, falling back to purchase).
+        tests: [not_null]
+      - name: purchase_month
+        description: "`YYYY-MM` of purchase; the temporal split key (train/valid/test windows)."
+        tests: [not_null]
+      - name: promised_days
+        description: Quoted delivery window in days — the single strongest predictor of a miss.
+      - name: distance_km
+        description: Great-circle distance between state centroids (PII-safe; never a zip).
+      - name: seller_prior_late_rate
+        description: >-
+          Point-in-time late rate of the seller over orders strictly before this one. NULL for a
+          seller with no history — kept null rather than zero, which would mean "perfectly on time".
+      - name: month_of_year
+        description: >-
+          Calendar month (1..12) as a seasonality control. Deliberately NOT a month index: an index
+          memorises this file's drift and cannot extrapolate to a future date.
+        tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      - name: is_late_target
+        description: LABEL — order delivered after the quoted estimate. Null when not delivered.
+        tests:
+          - accepted_values:
+              values: [true, false]
+
+  - name: ml_customer_churn_features
+    description: >-
+      **Grain: one row per customer_unique_id** (71,186 customers with history before 2018-05-01).
+      Training table for repurchase propensity. Features use only orders purchased before the fixed
+      observation date; the label is whether the customer bought again inside the 4-month horizon.
+      Customers whose first purchase is after the observation date are excluded (they are new, not
+      churned — mixing the two is the classic churn-modelling bug).
+    columns:
+      - name: customer_unique_id
+        description: Natural key (resolved person). Never a feature.
+        tests: [not_null, unique]
+      - name: observation_date
+        description: The fixed as-of date every feature is measured against.
+        tests: [not_null]
+      - name: recency_days
+        description: Days between the customer's last order and the observation date.
+        tests: [not_null]
+      - name: lifetime_value
+        description: Sum of payment value before the observation date, in BRL (>= 0).
+      - name: repurchase_target
+        description: LABEL — purchased again inside [observation_date, horizon_end).
+        tests:
+          - not_null
+          - accepted_values:
+              values: [true, false]

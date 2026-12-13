@@ -1,0 +1,53 @@
+{
+  "model_name": "customer_churn",
+  "run_id": "85117719150f455ebdecfdd9dfee38d3",
+  "registered": false,
+  "threshold": 0.01008,
+  "test_metrics": {
+    "n": 14238,
+    "positives": 112,
+    "base_rate": 0.00787,
+    "roc_auc": 0.61118,
+    "pr_auc": 0.01281,
+    "brier": 0.0079,
+    "threshold": 0.0101,
+    "precision": 0.01382,
+    "recall": 0.17857,
+    "f1": 0.02566,
+    "accuracy": 0.89331,
+    "true_positives": 20,
+    "false_positives": 1427,
+    "true_negatives": 12699,
+    "false_negatives": 92,
+    "calibration_error": 0.00519,
+    "lift_at_decile": 1.785
+  },
+  "valid_metrics": {
+    "n": 14237,
+    "positives": 112,
+    "base_rate": 0.00787,
+    "roc_auc": 0.57656,
+    "pr_auc": 0.01083,
+    "brier": 0.00794,
+    "threshold": 0.0101,
+    "precision": 0.01475,
+    "recall": 0.1875,
+    "f1": 0.02734,
+    "accuracy": 0.89506,
+    "true_positives": 21,
+    "false_positives": 1403,
+    "true_negatives": 12722,
+    "false_negatives": 91,
+    "calibration_error": 0.00521,
+    "lift_at_decile": 1.875
+  },
+  "artefacts": {
+    "evaluation": "/home/user/Meridian/reports/ml/customer_churn/evaluation.md",
+    "deciles": "/home/user/Meridian/reports/ml/customer_churn/deciles.csv",
+    "calibration": "/home/user/Meridian/reports/ml/customer_churn/calibration.csv",
+    "bias_audit": "/home/user/Meridian/reports/ml/customer_churn/bias_audit.md",
+    "bias_audit_json": "/home/user/Meridian/reports/ml/customer_churn/bias_audit.json",
+    "drift_reference": "/home/user/Meridian/reports/ml/customer_churn/drift_reference.csv"
+  },
+  "promotion_decision": "rejected: test PR-AUC 0.0128 < incumbent 0.0128 + margin 0.01"
+}

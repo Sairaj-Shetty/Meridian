@@ -35,5 +35,17 @@ matplotlib==3.9.2
 streamlit==1.40.2
 plotly==5.24.1
 
+# --- ML layer (Phase 4) ------------------------------------------------------------------
+# scikit-learn for the tabular baseline, MLflow for tracking/registry, Evidently for drift.
+# Version notes that cost real debugging time:
+#   * mlflow 2.20 (not 2.17) — 2.17 pins pyarrow<18, which conflicts with the lakehouse's 18.1.0.
+#   * cryptography 43 pins cffi<2, which is what dbt-core 1.7 requires; 51 demands cffi>=2 and
+#     breaks the ELT behind an unrelated import. Do not upgrade one without the other.
+scikit-learn==1.5.2
+mlflow==2.20.4
+evidently==0.4.30
+joblib==1.4.2
+cryptography==43.0.3
+
 # NOTE: no kagglehub pin here — it is installed only in the CI e2e job (see .github/workflows/
 # ci.yml) because it is useless without Kaggle credentials and would slow every local install.

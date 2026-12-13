@@ -7,10 +7,13 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 2 complete** — bronze ingestion + contracts (Phase 1) and the **silver/gold dbt
-> ELT**: cleaning, deduplication, MDM-lite identity resolution, PII masking, the star schema,
-> 111 dbt nodes (26 models + 85 tests, all green) and an exact bronze→silver→gold reconciliation.
-> The KPI layer and BI dashboards are Phase 3; the roadmap at the bottom tracks what exists today.
+> **Status: Phase 4 complete** — four phases shipped and green: bronze ingestion + contracts
+> (Phase 1); the **silver/gold dbt ELT** with cleaning, MDM-lite identity resolution, PII masking and
+> the star schema; the **KPI layer** (33 versioned metrics) and a 5-page Streamlit BI product; and the
+> **ML layer** — a late-delivery-risk model at 0.743 out-of-time ROC / 0.116 PR-AUC with a leakage
+> guard, bias audit, drift monitoring and an MLflow promotion gate, plus a second model reported
+> honestly as not deployable. 126 dbt nodes, **152 tests**, all green. The roadmap at the bottom
+> tracks what exists today.
 
 ---
 
@@ -302,6 +305,70 @@ catalogue page the same expander is open by default.
 **Acceptance evidence:** `reports/acceptance/phase3/` — the KPI sweep log (33/33), the `AppTest`
 transcript for all four pages, and the pytest/ruff output. Tests: **121 passed**; ruff clean.
 
+### 3D. Phase 4 results — the ML layer
+
+**Two models, built on dbt feature tables, tracked in MLflow, audited for bias, monitored for drift.**
+Features live in gold (`ml_delivery_risk_features`, `ml_customer_churn_features`), not in Python
+(DECISIONS 0013), so training and serving cannot drift apart.
+
+| model | grain | out-of-time ROC | out-of-time PR-AUC | base rate | decile-1 lift | deployable |
+|---|---|---:|---:|---:|---:|---|
+| **late delivery risk** | order (99,281 approved) | **0.743** | **0.116** (2.1× base) | 5.48% | **3.0×** | ✅ yes |
+| repurchase propensity | customer (71,186 with history) | 0.611 | 0.013 | 0.79% | 1.8× | ❌ no — below the 0.05 floor |
+
+The second row is the point of the table, not a blemish on it. Olist buyers overwhelmingly buy once,
+so there is almost no behavioural signal for repurchase; the model is tracked, aged and drift-monitored
+but `ml/predict.py` attaches `deployable=False` and the app shows a red banner instead of advice
+(DECISIONS 0030).
+
+**The delivery model, in the terms an operations team uses.** At the operating point — flagging the
+riskiest **10%** of orders — the model catches **23%** of all late deliveries at **17%** precision,
+which is 3× the base rate. Read as a queue: the top 1,860 orders by risk contain 232 of the 1,019 late
+orders that actually occurred in the test window, and the riskiest decile is late **3.03×** as often as
+average. Calibration error is **0.019**, so a score of 0.16 can be read as roughly a 16% chance.
+
+**How it is kept honest** — five properties, each enforced rather than claimed:
+
+* **Point-in-time features.** Nothing known only after approval enters the model; seller history is
+  aggregated over strictly earlier orders. A leakage guard inspects the *specification* and fails the
+  build on a label, an identifier, a timestamp or a post-decision column (DECISIONS 0028).
+* **Time-based split.** Train ≤2018‑03, validate 2018‑04..05, test 2018‑06..08. The first candidate
+  split validated on 2018‑03 alone — the truckers' strike — and produced a 21% validation late rate
+  against 6% in test; that is why the boundaries are what they are.
+* **Test is scored once.** Candidates are chosen on validation; the test fold never influences a
+  hyperparameter or a threshold (DECISIONS 0029). The random-split score would have been 0.761 ROC /
+  0.262 PR-AUC; the out-of-time number is the one reported.
+* **Promotion is a gate.** A new model replaces `@champion` only if its test PR-AUC beats the incumbent
+  by 1%. In the acceptance run the *identical* retrain was refused for exactly that reason.
+* **Bias audit with verdicts.** Per-group ROC-AUC, selection-rate ratios and base rates across state,
+  region and weight band. It reports four findings on the delivery model — the most actionable being
+  **SP flagged at 0.21× the overall rate while its base rate is 7.71% vs 5.48%** — and it distinguishes
+  "quiet because safe" from "quiet because overlooked" (DECISIONS on the audit rule, `ml/bias_audit.py`).
+  It also states what it cannot do: Olist has **no protected attributes**, so this is geographic parity,
+  not a fairness certificate.
+
+**Drift.** PSI per numeric column plus a chi-square per categorical, with Evidently as corroboration
+(`share_drifted = 0.22`). Reference 2018‑06..08 vs current 2018‑04..05: **7 columns shifted**
+(seller SLA days, seller prior history, month-of-year, payment type, weight band, category), **3 on
+watch** — including `promised_days`, the model's strongest feature, which is exactly the kind of alert
+that should reach a human.
+
+**Run it**
+
+```bash
+.venv/bin/python -m ml.train delivery_risk --register   # train, evaluate, audit, register
+.venv/bin/python -m ml.train customer_churn             # tracked, not deployable
+.venv/bin/python -m ml.drift delivery_risk              # PSI + chi-square + Evidently
+.venv/bin/python -m ml.predict delivery_risk --rows 300 # score with @champion
+mlflow ui --backend-store-uri data/lakehouse/mlruns     # inspect runs, artefacts, registry
+```
+
+**Acceptance evidence:** `reports/acceptance/phase4/` — the training log (both models, including the
+promotion rejection), drift + scoring output, the pytest/ruff run and the dbt build. Artefacts per
+model: `reports/ml/<model>/{evaluation.md, deciles.csv, calibration.csv, bias_audit.md, drift.md,
+summary.json}` and the paired **model cards** in `reports/ml/model_cards.md`. Tests: **30 ML tests** (leakage, split integrity, metric correctness, capacity
+selection, bias verdicts, drift, end-to-end training determinism, the ML page); **152** in the suite.
+
 ## 4. Run it
 
 ```bash
@@ -325,12 +392,17 @@ MERIDIAN_RAW_SOURCE=manual .venv/bin/python -m src.run_pipeline ingest
 cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir . && cd ..
 .venv/bin/python -m src.run_pipeline docs       # data dictionary + lineage graph
 
-# 4) the BI layer (Phase 3): four Streamlit pages over the gold star schema
+# 4) the BI layer (Phase 3) + the ML page (Phase 4): five Streamlit pages over the gold star schema
 .venv/bin/streamlit run app/streamlit_app.py
-#    pages: Executive · Operations · Customer 360 · KPI catalogue
+#    pages: Executive · Operations · Customer 360 · KPI catalogue · Models
 #    the app opens DuckDB read-only; it cannot write to the lake
 .venv/bin/python -c "from src import kpi; print(len(kpi.definitions()), 'KPIs in the store')"
 .venv/bin/python -m pytest tests/test_kpis.py -q     # 49 KPI/BI acceptance tests
+
+# 5) the ML layer (Phase 4): train, audit, monitor, score
+.venv/bin/python -m ml.train delivery_risk --register
+.venv/bin/python -m ml.drift delivery_risk
+.venv/bin/python -m pytest tests/test_ml.py -q       # 30 ML acceptance tests
 
 # 5) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest
@@ -370,13 +442,13 @@ meridian/
 │                      quality.py (bronze QA + reconciliation), eda.py, run_pipeline.py (CLI)
 ├── lakehouse/         created at runtime: bronze/ (+ DuckDB database)
 ├── dbt_project/       dbt project: models/silver (staging, int_*, silver_*),
-│                      models/gold (star schema), tests/ (5 custom SQL tests),
+│                      models/gold (star schema + ML feature tables), tests/ (custom SQL tests),
 │                      macros/, schema.yml (descriptions + tests), profiles.yml
 ├── metrics/           kpi_definitions.yaml — 33 versioned KPIs (store v2)
-├── ml/                Phase 4 — features, train_*, evaluate, bias_audit, drift, retrain
+├── ml/                features, train (MLflow + registry), evaluate, bias_audit, drift, predict
 ├── genai/             Phase 5 — nl2sql, guardrails, agent, eval harness
-├── app/               Streamlit: ui.py (shared), 4 pages (Phase 3) + Ask Meridian (Phase 5)
-├── tests/             120 tests: contracts, idempotency, dbt, star schema, KPI layer, BI pages
+├── app/               Streamlit: ui.py (shared), 5 pages (BI + Models) + Ask Meridian (Phase 5)
+├── tests/             152 tests: contracts, idempotency, dbt, star schema, KPI layer, BI pages, ML
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql (pipeline_runs, sql_queries, model_scores, feedback)
@@ -472,8 +544,8 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 |---|---|---|
 | **1** | ingestion, bronze, contracts, idempotency, pipeline_runs, QA/reconciliation, EDA | **done** |
 | **2** | dbt silver/gold: cleaning, dedupe, PII masking, star schema, 85 tests, docs, exact reconciliation | **done** |
-| 3 | KPI layer (`kpi_definitions.yaml`) + 3 Streamlit dashboards with storytelling callouts, filters, CSV export | planned |
-| 4 | ML: delay classifier + churn propensity from gold features, MLflow registry, model cards, bias audit, Evidently drift | planned |
+| **3** | KPI layer (`kpi_definitions.yaml`) + Streamlit dashboards with storytelling callouts, filters, CSV export | **done** |
+| **4** | ML: late-delivery classifier + churn propensity from gold features, MLflow registry, bias audit, PSI/Evidently drift, model page | **done** |
 | 5 | Ask Meridian (NL→SQL with guardrails + Supabase logging + 30-question eval), governance page, `docs/cloud_mapping.md` | planned |
 | 6 | DataOps workflows (with recorded success *and* deliberate quality-gate failure), docker-compose (MinIO/Metabase/MLflow), Streamlit Cloud deploy, this README as product spec | planned |
 

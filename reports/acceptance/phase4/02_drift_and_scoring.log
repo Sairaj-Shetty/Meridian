@@ -1,0 +1,37 @@
+Meridian Phase 4 — drift + scoring (2026-12-13 15:12 UTC)
+
+## drift delivery_risk (reference 2018-06..08 vs current 2018-04..05)
+drift -> /home/user/Meridian/reports/ml/delivery_risk/drift.md
+  shifted: ['avg_seller_sla_days', 'max_seller_sla_days', 'seller_prior_avg_days', 'month_of_year', 'primary_payment_type', 'weight_band', 'primary_category']
+  watch  : ['promised_days', 'seller_prior_late_rate', 'customer_state']
+  evidently: evidently==0.4.x share_drifted=0.2222222222222222
+
+## score latest 300 orders with the champion
+delivery_risk: 300 rows scored at threshold 0.1624
+  deployable: True
+  ! Scores are a RANKING: act on the top-N by risk_score, not on the absolute value.
+  ! The flag threshold 0.162 was chosen on validation to fill a fixed capacity (10% of rows).
+                        order_id               customer_unique_id  risk_score  risk_flag  risk_rank
+54282e97f61c23b78330c15b154c867d ff22e30958c13ffe219db7d711e8f564    0.076549          0        153
+35a972d7f8436f405b56e36add1a7140 24ac2b4327e25baf39f2119e4228976a    0.076007          0        156
+03ef5dedbe7492bdae72eec50764c43f b701bebbdf478f5500348f03aff62121    0.061952          0        220
+168626408cb32af0ffaf76711caae1dc 7febafa06d9d8f232a900a2937f04338    0.042088          0        262
+0b223d92c27432930dfe407c6aea3041 5c58de6fb80e93396e2f35642666b693    0.105268          0         78
+52018484704db3661b98ce838612b507 7a22d14aa3c3599238509ddca4b93b01    0.074019          0        167
+d03ca98f59480e7e76c71fa83ecd8fb6 0421e7a23f21e5d54efed456aedbc513    0.078004          0        150
+d70442bc5e3cb7438da497cc6a210f80 21dbe8eabd00b34492a939c540e2b1a7    0.076032          0        155
+912859fef5a0bd5059b6d48fa79d121a 0c6d7218d5f3fa14514fd29865269993    0.116394          0         49
+fb393211459aac00af932cd7ab4fa2cc b4dcade04bc548b7e3b0243c801f8c26    0.114384          0         54
+  flagged: 6 of 300 (2.0%)
+
+## score churn batch (deployment floor)
+customer_churn: 200 rows scored at threshold 0.0101
+  deployable: False
+  ! Scores are a RANKING: act on the top-N by risk_score, not on the absolute value.
+  ! The flag threshold 0.010 was chosen on validation to fill a fixed capacity (10% of rows).
+  ! Not deployable at current skill: out-of-time PR-AUC 0.0128 is below the 0.05 floor. Shown for transparency, not for action.
+              customer_unique_id  risk_score  risk_flag  risk_rank
+b7d76e111c89f7ebf14761390f0f7d17    0.000206          0        185
+4854e9b3feff728c13ee5fc7d1547e92    0.002070          0         75
+009b0127b727ab0ba422f6d9604487c7    0.000634          0        140
+830d5b7aaa3b6f1e9ad63703bec97d23    0.000007          0        200
