@@ -1,0 +1,124 @@
+"""Meridian — entry point for the Streamlit app.
+
+Run locally::
+
+    streamlit run app/streamlit_app.py
+
+Pages (in `app/pages/`):
+    1_Executive.py    — KPI cards, trends and data-storytelling callouts written like a business review
+    2_Operations.py   — delivery SLA, delays by state/seller, promise risk, payment ops
+    3_Customer_360.py — RFM segments, retention cohorts, review analysis
+    4_KPI_Catalogue.py — every definition, its SQL and version (the "no magic numbers" page)
+
+Every page reads `metrics/kpi_definitions.yaml` through `src.kpi`; there is no aggregation SQL in
+the app. Each rendered number carries an expandable SQL trace.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import streamlit as st
+
+# The app is launched from the repo root; make `src` importable regardless of cwd.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app import ui  # noqa: E402
+from src import kpi  # noqa: E402
+
+st.set_page_config(
+    page_title="Meridian · Retail Data & AI Platform",
+    page_icon="🧭",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+def _lakehouse_status() -> None:
+    path = ui.db_path()
+    if not path.is_file():
+        st.error(
+            "**No lakehouse found.** Meridian reads a local DuckDB file built from the Olist data.\n\n"
+            "```bash\npython -m src.run_pipeline ingest\npython -m src.run_pipeline dbt\n```\n\n"
+            f"Expected at `{path}`."
+        )
+        st.stop()
+
+
+def main() -> None:
+    """Landing page: what the platform is, and the state of the data behind it."""
+    _lakehouse_status()
+
+    st.title("Meridian")
+    st.caption("Retail Data & AI Platform · Olist Brazilian e-commerce · 2016-09 → 2018-10")
+
+    left, right = st.columns([3, 2])
+    with left:
+        st.markdown(
+            """
+### What you are looking at
+
+A marketplace ships ~100k orders through thousands of sellers and publishes its own delivery
+promise. Meridian answers three things a retail business actually asks, from **one versioned
+number source**:
+
+1. **Are we growing profitably, or just growing?** GMV and AOV, with freight and instalments beside them.
+2. **Where do we break the promise?** 8.1% of delivered orders arrive late — and not evenly.
+3. **Who carries the business, and who comes back?** Seller concentration, repeat purchase, satisfaction.
+
+Every figure on every page is a KPI from `metrics/kpi_definitions.yaml`, executed read-only against
+the gold star schema. Open any **SQL trace** expander to see the statement behind the number.
+            """
+        )
+    with right:
+        st.markdown("### Data behind this app")
+        conn = ui.connect_read_only()
+        try:
+            busy = conn.execute(
+                """
+                SELECT
+                    (SELECT count(*) FROM main_gold.fact_orders) AS orders,
+                    (SELECT count(*) FROM main_gold.fact_order_items) AS lines,
+                    (SELECT count(*) FROM main_gold.dim_customer) AS people,
+                    (SELECT count(*) FROM main_gold.dim_seller) AS sellers,
+                    (SELECT count(*) FROM main_gold.dim_date WHERE is_complete_month) AS complete_days
+                """
+            ).fetch_df().iloc[0]
+            m1, m2 = st.columns(2)
+            m1.metric("Orders", f"{int(busy['orders']):,}")
+            m2.metric("Order lines", f"{int(busy['lines']):,}")
+            m3, m4 = st.columns(2)
+            m3.metric("Customers", f"{int(busy['people']):,}")
+            m4.metric("Sellers", f"{int(busy['sellers']):,}")
+            st.caption(
+                f"{int(busy['complete_days']):,} complete calendar days (2016-09-01 → 2018-08-31). "
+                "The truncated tail is flagged in `dim_date.is_complete_month` and excluded from trends."
+            )
+        finally:
+            conn.close()
+
+    st.markdown("---")
+    st.markdown("### Platform layers")
+    st.markdown(
+        """
+| Layer | What it is | Where |
+|---|---|---|
+| **Bronze** | 9 Olist CSVs landed as-is, SHA-256 verified, with ingest metadata | `data/lakehouse/bronze/` |
+| **Silver** | cleaned, typed, deduplicated, PII-masked (zip → region) | dbt `models/silver/` |
+| **Gold** | star schema: 2 facts + 7 dimensions, documented grains | dbt `models/gold/` |
+| **KPI** | 33 versioned metric definitions, one SQL statement each | `metrics/kpi_definitions.yaml` |
+| **BI** | this app: Executive · Operations · Customer 360 · KPI catalogue | `app/` |
+        """
+    )
+    store = kpi.load_store()
+    st.caption(
+        f"KPI store schema v{store.get('schema_version', '?')} · "
+        f"{len(kpi.definitions(store))} definitions · "
+        "confidence: every number is traceable to a gold query."
+    )
+
+
+main()

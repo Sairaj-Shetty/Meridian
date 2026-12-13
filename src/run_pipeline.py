@@ -235,6 +235,72 @@ def cmd_docs(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if relations and edges else 1
 
 
+def cmd_kpis(args: argparse.Namespace, settings: Settings) -> int:
+    """Execute every KPI in the store against gold and write the sweep report.
+
+    Exits non-zero if any definition fails, so CI treats a broken KPI like a broken model.
+    """
+    from src import kpi
+
+    store = kpi.load_store()
+    defaults = store["defaults"]
+    filters = kpi.KpiFilters(
+        date_from=getattr(args, "date_from", None) or defaults["date_from"],
+        date_to=getattr(args, "date_to", None) or defaults["date_to"],
+        complete_months_only=bool(defaults["complete_months_only"]),
+    )
+    conn = db.connect(settings=settings, read_only=True)
+    rows: list[dict] = []
+    try:
+        for kpi_id, definition in kpi.definitions(store).items():
+            result = kpi.run(kpi_id, filters, conn, store=store)
+            rows.append(
+                {
+                    "kpi": kpi_id,
+                    "name": definition.name,
+                    "version": result.version,
+                    "grain": definition.grain,
+                    "format": definition.format,
+                    "rows": len(result.frame),
+                    "ms": round(result.duration_ms, 1),
+                    "status": "ok" if result.ok else "FAIL",
+                    "error": result.error or "",
+                    "first_row": result.frame.head(1).to_dict("records")[0] if result.ok and not result.frame.empty else {},
+                }
+            )
+    finally:
+        conn.close()
+
+    ok = sum(1 for row in rows if row["status"] == "ok")
+    total_ms = sum(row["ms"] for row in rows)
+    target = settings.reports_dir / "kpi_sweep.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Meridian — KPI sweep",
+        "",
+        f"* store version `{store['version']}` (schema `{store['schema_version']}`), {len(rows)} KPIs",
+        f"* window **{filters.date_from} → {filters.date_to}** (exclusive), complete months only: `{filters.complete_months_only}`",
+        f"* result: **{ok}/{len(rows)} ok**, total {total_ms / 1000:.2f} s",
+        "",
+        "| kpi | name | v | grain | rows | ms | status |",
+        "|---|---|---|---|---:|---:|---|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| `{row['kpi']}` | {row['name']} | {row['version']} | {row['grain']} | {row['rows']} | "
+            f"{row['ms']:.1f} | {row['status']} |"
+        )
+    failures = [row for row in rows if row["status"] != "ok"]
+    if failures:
+        lines += ["", "## Failures", ""]
+        lines += [f"* `{row['kpi']}` — {row['error']}" for row in failures]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{ok}/{len(rows)} KPIs ok in {total_ms / 1000:.2f} s -> {target}")
+    for row in failures:
+        print(f"  FAIL {row['kpi']}: {row['error']}", file=sys.stderr)
+    return 0 if not failures else 1
+
+
 def cmd_bronze(args: argparse.Namespace, settings: Settings) -> int:
     """The Phase-1 gate: ingest -> validate -> reconcile -> eda. Stops at the first failure."""
     exit_code = cmd_ingest(args, settings)
@@ -326,6 +392,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_docs = sub.add_parser("docs", help="gold data dictionary + dbt lineage")
     common(p_docs)
     p_docs.set_defaults(func=cmd_docs)
+
+    p_kpis = sub.add_parser("kpis", help="run every KPI in metrics/kpi_definitions.yaml against gold")
+    p_kpis.add_argument("--date-from", default=None, help="override the store's default window start")
+    p_kpis.add_argument("--date-to", default=None, help="override the store's default window end (exclusive)")
+    p_kpis.set_defaults(func=cmd_kpis)
 
     p_status = sub.add_parser("status", help="recent runs + manifest")
     p_status.add_argument("--limit", type=int, default=15)

@@ -17,7 +17,7 @@ yet implemented — the phase is named).
 | 0009 | PII: zip prefixes are masked to state/region level from silver onwards | **Accepted — implemented** | 2 |
 | 0010 | Customer identity resolution (MDM-lite) on `customer_unique_id` | **Accepted — implemented** | 2 |
 | 0011 | Star schema grain: `fact_order_items` = order line, `fact_orders` = order header | **Accepted — implemented** | 2 |
-| 0012 | KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code | Draft | 3 |
+| 0012 | KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code | **Accepted — implemented** | 3 |
 | 0013 | ML features are built by dbt in gold, never recomputed in Python | Draft | 4 |
 | 0014 | Model promotion requires a ≥1 % PR-AUC improvement over the registered model | Draft | 4 |
 | 0015 | GenAI SQL execution: read-only connection, SELECT-only AST, row cap, timeout, full log | Draft | 5 |
@@ -30,6 +30,9 @@ yet implemented — the phase is named).
 | 0022 | Every quality gate must be proven able to fail | Accepted | 2 |
 | 0023 | dbt runs single-threaded on DuckDB | Accepted | 2 |
 | 0024 | Incremental facts use a purchase-date watermark, not `updated_at` | Accepted — implemented | 2 |
+| 0025 | Every KPI declares its grain and its supported filters; unsupported filters are dropped *and reported* | Accepted — implemented | 3 |
+| 0026 | Percent KPIs store 0..1 ratios; the formatter is the only place that multiplies by 100 | Accepted — implemented | 3 |
+| 0027 | BI page structure: four pages, no aggregation SQL outside the KPI layer, AppTest in CI | Accepted — implemented | 3 |
 
 ---
 
@@ -368,13 +371,19 @@ window (2 orders on the static dataset), not all 99,441.
 
 ## 0012 — KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code
 
-**Status:** Draft (Phase 3)
+**Status:** Accepted — implemented in `metrics/kpi_definitions.yaml` (33 KPIs, store `v2`) + `src/kpi.py`
 
-**Proposed decision.** Each KPI is a YAML record: `name`, `version`, `description`, `grain`,
+**Decision.** Each KPI is a YAML record: `name`, `version`, `description`, `grain`,
 `formula` (human), `sql` (single statement, parameterised by date/state/category), `unit`,
 `owner`, `caveats`. The Streamlit pages *only* render the result of a KPI id, so every number on a
 dashboard can be traced to one SQL statement. A test asserts every KPI id used by the app exists in
 the file and that its SQL runs and returns one row.
+
+**Delivered.** `src/kpi.py` loads and validates the store (unique ids, known formats, known
+placeholders, no write keywords, no relation outside `main_gold`), executes one KPI or many, and
+returns a `KpiResult` carrying the SQL, the bound parameters, the duration and the filters it had to
+drop. `tests/test_kpis.py` proves all 33 execute, that the window totals equal the gold facts, and
+that every page renders headless. Amended by 0025/0026.
 
 ---
 
@@ -440,3 +449,85 @@ adapter API used by Meridian are identical.
 
 **Consequences.** No newest-adapter features (some 1.8+ macros) — acceptable here. Documented so a
 future upgrade is a conscious decision, not an accident.
+
+---
+
+## 0025 — Every KPI declares its grain and its supported filters; unsupported filters are dropped *and reported*
+
+**Status:** Accepted — implemented
+
+**Context.** The naive dashboard pattern is to build one `WHERE` clause and apply it to every query.
+That silently breaks two ways: a customer-grain KPI filtered by state double-counts or under-counts,
+and an order-grain KPI filtered by *seller* or *category* — dimensions that only exist at line grain —
+either fans the fact out (inflating GMV) or throws an error the user cannot interpret.
+
+**Options.**
+
+1. *One filter clause for all KPIs.* Simple, and silently wrong. Rejected.
+2. *Refuse the query when a filter cannot be honoured.* Honest, but hostile: a page dies because the
+   user ticked a category for a GMV card.
+3. **Declare `supports` per KPI; apply what is supported, drop the rest, and surface the drop.**
+
+**Decision.** Option 3. `src/kpi.py` builds each filter clause only if the KPI declares the dimension
+in `supports`; otherwise the filter is added to `KpiResult.dropped_filters`, shown in the SQL-trace
+expander and asserted in tests. `fact_orders` has no `customer_region` column (facts stay narrow), so
+region filters on order-grain KPIs resolve through a **semi-join** on `dim_customer` — never a JOIN,
+which would multiply rows.
+
+**Consequences.**
+
+* A card can never show a number computed at the wrong grain; the worst case is an unfiltered card
+  that says so.
+* The category picker on Operations only moves item-level KPIs (seller quality, line-item SLA); the
+  sidebar states this explicitly.
+* Region shares partition the unfiltered GMV exactly (asserted). A handful of source lines carry a
+  `customer_state` that differs from their order's, so line-grain region views differ from order-grain
+  by up to 0.07 % — bounded by a test rather than hand-waved.
+
+---
+
+## 0026 — Percent KPIs store 0..1 ratios; the formatter is the only place that multiplies by 100
+
+**Status:** Accepted — implemented
+
+**Context.** During the Phase-3 build the same store returned some shares as `0.783` and others as
+`78.33`, and the formatter guessed from magnitude (`v * 100 if v < 10 else v`). That heuristic is
+right only by luck: a genuine 0.0061 ratio rendered as `0.61%` by accident of scale, and any ratio
+above 0.10 — a repeat-purchase rate of 11 %, say — would have been multiplied by 100 a second time
+and shown as `11.00%` when it meant `1100 %`. The magnitude of a number is not evidence about its
+unit.
+
+**Decision.** SQL always returns a ratio in `[-1, 1]`; `app/ui.FORMATTERS` is the only place that
+multiplies by 100, with an explicit `percent_signed` for the NPS proxy (which ranges -1..1). `nps_proxy` was
+re-expressed as a ratio, its version bumped to `1.1.0`, and `test_share_kpis_are_ratios_not_percentages`
+fails the build if any percent-format KPI leaks a 0..100 value.
+
+**Consequences.** One convention, checked by a test. Store version moved to `v2`; the seven KPIs whose
+SQL changed carry `1.1.0`, so an old screenshot is still identifiable.
+
+---
+
+## 0027 — BI page structure: four pages, no aggregation SQL outside the KPI layer, AppTest in CI
+
+**Status:** Accepted — implemented
+
+**Context.** A BI layer can be portfolio theatre — pretty charts with numbers computed ad hoc in the
+page. The Phase-3 acceptance criteria require the opposite: every displayed number traceable to the
+KPI store, filters that work, CSV export, and a visible SQL trace.
+
+**Decision.**
+
+* **Four pages**, each mapped to a review that actually happens: *Executive* (monthly business
+  review), *Operations* (fulfilment/seller quality), *Customer 360* (buyer base, RFM, cohorts,
+  satisfaction), *KPI catalogue* (definition review + a live health sweep of all 33 KPIs).
+* **No aggregation SQL in `app/`.** Pages call `kpi.run` / `kpi.run_many` and render. The only
+  arithmetic in the app layer is presentation (a delta against the previous window, computed by
+  re-running the *same* KPI over a shifted window so the comparison can never drift from the KPI).
+* **Traceability in the UI.** Every KPI results in an expander showing id, version, bound parameters,
+  the exact SQL, the grain and the caveats — the acceptance criterion made literal.
+* **Acceptance by `AppTest`.** `tests/test_kpis.py` runs all four pages headless against the real
+  gold layer and asserts no exception, plus a catalogue sweep that must report 33/33.
+
+**Consequences.** The pages cannot drift from the definitions, and CI catches a broken KPI before a
+reviewer does. The cost is that a new visualisation needs a KPI in the store first — which is the
+point.

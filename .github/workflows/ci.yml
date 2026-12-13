@@ -106,6 +106,19 @@ jobs:
       - name: Pytest including lakehouse assertions
         run: pytest -q
 
+      # Phase 3 gate: every KPI in metrics/kpi_definitions.yaml must execute against gold.
+      # A broken definition fails the build, exactly like a broken dbt model.
+      - name: KPI layer sweep (33/33 must execute)
+        run: |
+          python -m src.run_pipeline kpis | tee kpi_sweep.log
+          grep -q "33/33 KPIs ok" kpi_sweep.log
+
+      # Phase 3 gate: the four Streamlit pages must render headless against the real lakehouse.
+      # AppTest runs the same script runner the browser uses, so an exception here is a blank page
+      # in production.
+      - name: BI pages render headless (AppTest)
+        run: pytest -q tests/test_kpis.py -k "streamlit_page or executive_page or operations_page or catalogue_page"
+
       - name: Upload reports and docs
         if: always()
         uses: actions/upload-artifact@v4
@@ -115,6 +128,7 @@ jobs:
             reports/*.md
             reports/*.json
             reports/figures/
+            reports/kpi_sweep.md
             docs/*.md
             dbt_project/target/manifest.json
           retention-days: 14

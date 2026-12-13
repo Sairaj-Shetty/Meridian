@@ -236,6 +236,66 @@ Verified behaviour: after a build, the incremental branch re-processes **2 order
 window, not 99,441, and two consecutive `dbt build` runs leave row counts unchanged
 (`test_running_dbt_twice_does_not_duplicate_rows`, plus a `--full-refresh` reproduction test).
 
+### 3C. Phase 3 results — the KPI layer and the BI product
+
+**The metric layer is a file, not code.** `metrics/kpi_definitions.yaml` (store `v2`) defines
+**33 KPIs**; each carries `id`, `version`, `unit`, `format`, `grain`, `source`, `supports`,
+`definition`, `caveats` and one read-only `sql` template. `src/kpi.py` loads and validates it (unique
+ids, known formats and placeholders, no write keyword, no relation outside `main_gold`), then runs a
+KPI against the gold star schema and returns a `KpiResult` that carries the SQL, the bound
+parameters, the latency and **the filters it had to drop**.
+
+| layer | what it is | where |
+|---|---|---|
+| definitions | 33 versioned KPIs, one file, one source of truth | `metrics/kpi_definitions.yaml` |
+| runtime | validate → build filters → execute → trace | `src/kpi.py` |
+| surface | 4 Streamlit pages, no aggregation SQL | `app/streamlit_app.py`, `app/pages/` |
+| guarantee | 48 tests: structure, safety, execution, reconciliation, filters, rendering | `tests/test_kpis.py` |
+
+**Headline numbers** (default window 2016-09-01 → 2018-08-31, complete months only — every figure
+below comes from one KPI in the store):
+
+| KPI | value | KPI | value |
+|---|---|---|---|
+| GMV | R$ 13,591,498.70 | Orders | 99,421 |
+| AOV (mean / median) | R$ 137.75 / R$ 86.90 | Freight | R$ 2,251,888.08 (16.57% of GMV) |
+| On-time delivery | 91.89% (96,470 delivered, 7,826 late) | Average review score | 4.09 (98,653 reviews) |
+| Repeat purchase rate | 3.12% (2,997 of 96,096) | NPS proxy | +62.40% |
+| Top-10 seller share | 13.15% of 3,095 sellers | Cancellation rate | 0.61% |
+| Median / p90 / p99 delivery | 10.2 / 23.1 / 46.1 days | Late carrier hand-offs | 10,423 lines |
+
+**The four pages, and the review each one serves.**
+
+1. **Executive** — the monthly business review: eight headline cards with a delta against the
+   previous equal-length window (computed by re-running the *same* KPI over a shifted window, so the
+   comparison cannot drift), GMV / on-time / review trends, freight and cancellation health, payment
+   mix, GMV by state, and business-voice callouts.
+2. **Operations** — the fulfilment review: promise vs actual (a 31.3% miss rate on promises under 7
+   days against 6.9% at 7–13 days), late share by state (AL 23.9% worst, SP 5.7% best), the seller
+   quality tail (54 of 796 reviewed sellers run above twice the network lateness, carrying
+   R$ 488,512 of GMV), the order lifecycle, payment rails, and what lateness costs in stars — a
+   **1.73-point** drop from 4.29 on-time to 2.57 late.
+3. **Customer 360** — the buyer base: region split, RFM segments (champions 15,304 customers worth
+   R$ 4,148,896; 19,220 valuable customers already at risk), a cohort retention heatmap, and the
+   bimodal review distribution that explains the 3.12% repeat rate.
+4. **KPI catalogue** — the definition review: every KPI with version, grain, source, supported
+   filters, caveats and a fingerprint, plus a live health sweep that must report **33/33** in about
+   1.3 s.
+
+**Filter honesty (DECISIONS 0025).** A KPI declares which dimensions it supports; an unsupported
+filter is *dropped and reported* in the SQL-trace expander rather than applied at the wrong grain.
+Region filters on order-grain KPIs resolve through a semi-join on `dim_customer` (the facts stay
+narrow), and region shares are asserted to partition the unfiltered GMV exactly. A handful of source
+lines carry a `customer_state` that differs from their order's, so line-grain region views differ from
+order-grain by ≤0.07% — bounded by a test.
+
+**Traceability is a feature of the UI, not a promise.** Every KPI on every page opens a *SQL trace*
+expander showing its id, version, bound parameters, the exact SQL, the grain and the caveats. On the
+catalogue page the same expander is open by default.
+
+**Acceptance evidence:** `reports/acceptance/phase3/` — the KPI sweep log (33/33), the `AppTest`
+transcript for all four pages, and the pytest/ruff output. Tests: **120 passed**; ruff clean.
+
 ## 4. Run it
 
 ```bash
@@ -259,7 +319,14 @@ MERIDIAN_RAW_SOURCE=manual .venv/bin/python -m src.run_pipeline ingest
 cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir . && cd ..
 .venv/bin/python -m src.run_pipeline docs       # data dictionary + lineage graph
 
-# 4) inspect
+# 4) the BI layer (Phase 3): four Streamlit pages over the gold star schema
+.venv/bin/streamlit run app/streamlit_app.py
+#    pages: Executive · Operations · Customer 360 · KPI catalogue
+#    the app opens DuckDB read-only; it cannot write to the lake
+.venv/bin/python -c "from src import kpi; print(len(kpi.definitions()), 'KPIs in the store')"
+.venv/bin/python -m pytest tests/test_kpis.py -q     # 48 KPI/BI acceptance tests
+
+# 5) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest
 cat reports/reconciliation.md                    # bronze -> silver -> gold, row by row
 cat docs/data_dictionary.md                      # every gold column, its grain and consumers
@@ -279,6 +346,7 @@ CLI reference:
 | `dbt` | `dbt build` (silver + gold: models, schema tests, business tests) then layer reconciliation | silver/gold schemas, `reports/reconciliation.md` |
 | `reconcile-layers` | bronze → silver → gold row + value reconciliation only | `reports/reconciliation.md`/`.json` |
 | `docs` | gold data dictionary + generated dbt lineage graph | `docs/data_dictionary.md`, `docs/lineage.md` |
+| `kpis` | execute every KPI in `metrics/kpi_definitions.yaml` against gold; non-zero exit if any fails | `reports/kpi_sweep.md` |
 | `status` | recent runs + manifest | stdout |
 
 Flags: `--force-refresh` (re-download), `--force` (re-land unchanged bytes),
@@ -298,11 +366,11 @@ meridian/
 ├── dbt_project/       dbt project: models/silver (staging, int_*, silver_*),
 │                      models/gold (star schema), tests/ (5 custom SQL tests),
 │                      macros/, schema.yml (descriptions + tests), profiles.yml
-├── metrics/           Phase 3 — kpi_definitions.yaml
+├── metrics/           kpi_definitions.yaml — 33 versioned KPIs (store v2)
 ├── ml/                Phase 4 — features, train_*, evaluate, bias_audit, drift, retrain
 ├── genai/             Phase 5 — nl2sql, guardrails, agent, eval harness
-├── app/               Phases 3/5 — Streamlit app + pages
-├── tests/             53 tests: contracts, idempotency, corruption, CLI, lakehouse
+├── app/               Streamlit: ui.py (shared), 4 pages (Phase 3) + Ask Meridian (Phase 5)
+├── tests/             120 tests: contracts, idempotency, dbt, star schema, KPI layer, BI pages
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql (pipeline_runs, sql_queries, model_scores, feedback)

@@ -1,0 +1,16 @@
+Meridian Phase 3 — acceptance test + lint run (2026-12-13 04:42 UTC)
+
+## pytest tests/test_kpis.py -q
+................................................                         [100%]
+48 passed in 15.51s
+
+## pytest tests/test_kpis.py -q -m 'not lakehouse'  (fast CI subset)
+................                                                         [100%]
+16 passed, 32 deselected in 1.28s
+
+## pytest (full suite) -q
+................................................                         [100%]
+120 passed in 122.73s (0:02:02)
+
+## ruff check .
+All checks passed!
