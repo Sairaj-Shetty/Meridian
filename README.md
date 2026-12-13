@@ -16,7 +16,7 @@ The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `oli
 > and **DataOps** — a five-verb gate CLI whose every check can fail (proven, with the negative runs
 > recorded), scheduled pipeline / drift-triggered retrain / deploy-preflight workflows, and a container
 > stack whose image was **never built here** because there is no Docker daemon — stated, not implied
-> (Phase 6). 140 dbt nodes, **222 tests**, ruff clean. The roadmap at the bottom tracks what exists.
+> (Phase 6). 140 dbt nodes, **223 tests**, ruff clean. The roadmap at the bottom tracks what exists.
 
 ---
 
@@ -487,7 +487,7 @@ docker compose --profile pipeline run --rm pipeline  # ingest → dbt → gates 
 
 **Acceptance evidence:** `reports/acceptance/phase6/` — the full sweep, the negative runs (warning
 fails, stale fails, absent warehouse fails), the deployment contract and the workflow parse.
-**30 DataOps tests**; **222** in the suite; ruff clean.
+**31 DataOps tests**; **223** in the suite; ruff clean.
 
 ## 4. Run it
 
@@ -586,7 +586,7 @@ meridian/
 ├── ml/                features, train (MLflow + registry), evaluate, bias_audit, drift, predict
 ├── genai/             Phase 5 — catalog, sql_guard, providers, agent, ledger, evaluate
 ├── app/               Streamlit: ui.py (shared) + 7 pages: BI, Models, Ask Meridian, Governance
-├── tests/             222 tests: contracts, idempotency, dbt, star schema, KPIs, BI, ML, GenAI, DataOps
+├── tests/             223 tests: contracts, idempotency, dbt, star schema, KPIs, BI, ML, GenAI, DataOps
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql: sql_queries, feedback, model_scores, pipeline_runs + RLS

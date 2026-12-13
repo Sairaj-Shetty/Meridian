@@ -3,10 +3,12 @@ All checks passed!
 exit=0
 
 === pytest -q (full suite, MERIDIAN_ENV=dev) ===
-
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-222 passed, 5 warnings in 191.85s (0:03:11)
+223 passed, 5 warnings in 195.64s (0:03:15)
 
 === pytest -q -m 'not lakehouse and not slow' (the CI fast job) ===
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-152 passed, 70 deselected, 5 warnings in 15.77s
+153 passed, 70 deselected, 5 warnings in 17.72s
+
+=== dbt build (models + schema tests + business tests) ===
+PASS=138 WARN=0 ERROR=0 SKIP=0 TOTAL=138

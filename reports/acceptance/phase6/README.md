@@ -61,10 +61,10 @@ runs on every push.
 ```
 ruff check .                                   All checks passed!
 pytest -q -m "not lakehouse and not slow"      152 passed, 70 deselected
-pytest -q                                      222 passed
+pytest -q                                      223 passed
 ```
 
-`tests/test_dataops.py` (30 tests) covers verdict logic, `fail_on` in all three modes, `skipped ≠ ok`,
+`tests/test_dataops.py` (31 tests) covers verdict logic, `fail_on` in all three modes, `skipped ≠ ok`,
 the freshness SLA (stale, fresh, no warehouse, truncated coverage, declared snapshot date), the
 retrain decision on both sides of the trigger, the secret scan (catches a real assignment, ignores
 placeholders/comments/`.env.example`/its own pattern list), and the workflow files themselves —
