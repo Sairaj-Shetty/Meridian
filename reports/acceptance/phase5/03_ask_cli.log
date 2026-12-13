@@ -1,0 +1,61 @@
+Meridian Phase 5 — CLI answers, including two refusals (2026-12-13 17:04 UTC)
+
+### Which states have the worst late delivery rate?
+Q: Which states have the worst late delivery rate?
+  status : ok
+  answer : 20 rows, 4 columns. Highest late pct: AL (23.93). Lowest: MT (6.77). Not additive across rows (a rate), so no total is quoted.
+state  delivered_orders  late_orders  late_pct
+   AL               397         95.0     23.93
+   MA               717        141.0     19.67
+   PI               476         76.0     15.97
+   CE              1279        196.0     15.32
+   SE               335         51.0     15.22
+   BA              3256        457.0     14.04
+   RJ             12350       1664.0     13.47
+   TO               274         35.0     12.77
+exit=0
+
+### What was GMV by state?
+Q: What was GMV by state?
+  status : ok
+  answer : 20 rows, 2 columns. Highest gmv: SP (5,202,810.05). Lowest: AL (80,314.81). Sum across the rows shown: 13,377,171.95.
+state        gmv
+   SP 5202810.05
+   RJ 1824092.67
+   MG 1585308.03
+   RS  750304.02
+   PR  683083.76
+   SC  520553.34
+   BA  511349.99
+   DF  302603.94
+exit=0
+
+### What is the monthly on-time delivery trend?
+Q: What is the monthly on-time delivery trend?
+  status : ok
+  answer : 23 rows, 3 columns. Highest on time pct: 2016-12 (100.00). Lowest: 2016-09 (0.00). Not additive across rows (a rate), so no total is quoted.
+  month  delivered_orders  on_time_pct
+2016-09                 1         0.00
+2016-10               265        98.87
+2016-12                 1       100.00
+2017-01               750        96.93
+2017-02              1653        96.79
+2017-03              2546        94.42
+2017-04              2303        92.14
+2017-05              3545        96.39
+exit=0
+
+### What is the profit margin by category?
+Q: What is the profit margin by category?
+  status : cannot_answer
+  answer : That question cannot be answered from this warehouse.
+  sql    : —
+exit=0
+
+### Forecast next year's GMV
+Q: Forecast next year's GMV
+  status : cannot_answer
+  answer : That question cannot be answered from this warehouse.
+  sql    : —
+exit=0
+

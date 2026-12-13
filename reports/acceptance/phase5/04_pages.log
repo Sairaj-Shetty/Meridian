@@ -1,0 +1,52 @@
+Meridian Phase 5 — pages render headless, with a real answer and a real refusal (2026-12-13 17:27 UTC)
+
+2026-12-13 17:27:30.254 WARNING streamlit.runtime.scriptrunner_utils.script_run_context: Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 17:27:30.728 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 17:27:30.970 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 17:27:31.157 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+{
+  "6_Ask_Meridian": {
+    "exceptions": [],
+    "metrics": {},
+    "dataframes": 0
+  },
+  "7_Governance": {
+    "exceptions": [],
+    "metrics": {
+      "dbt nodes": "128",
+      "dbt tests": "98",
+      "Gold models": "11",
+      "KPI definitions": "33",
+      "Questions": "50",
+      "Answered": "30",
+      "Refused / declined": "20",
+      "p95 latency": "0.06s",
+      "Satisfaction": "n/a",
+      "Out-of-time ROC": "0.743",
+      "Out-of-time PR-AUC": "0.116",
+      "Promotion": "held",
+      "Decision": "rejected: test PR-AUC 0.1160"
+    },
+    "dataframes": 5
+  },
+  "ask_answered": {
+    "exceptions": [],
+    "errors": [],
+    "success": [
+      "20 rows, 4 columns. Highest late pct: AL (23.93). Lowest: MT (6.77). Not additive across rows (a rate), so no total is quoted."
+    ],
+    "metrics": {
+      "Rows": "20",
+      "Total time": "0.02s",
+      "Attempts": "1",
+      "Verified": "yes"
+    },
+    "dataframes": 1
+  },
+  "ask_declined": {
+    "exceptions": [],
+    "warnings": [
+      "**That question cannot be answered from this warehouse.**\n\nNo metric in the catalogue answers that, and I will not guess. Ask about orders, GMV, delivery, reviews, sellers, payments or customers."
+    ]
+  }
+}

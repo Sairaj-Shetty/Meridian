@@ -1,0 +1,12 @@
+Meridian Phase 5 — tests + lint (2026-12-13 17:27 UTC)
+
+## pytest tests/test_genai.py -q
+.....................................                                    [100%]
+37 passed in 5.52s
+
+## pytest -q (full suite)
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+192 passed, 5 warnings in 187.20s (0:03:07)
+
+## ruff check .
+All checks passed!

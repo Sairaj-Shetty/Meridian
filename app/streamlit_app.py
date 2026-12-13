@@ -9,9 +9,13 @@ Pages (in `app/pages/`):
     2_Operations.py   — delivery SLA, delays by state/seller, promise risk, payment ops
     3_Customer_360.py — RFM segments, retention cohorts, review analysis
     4_KPI_Catalogue.py — every definition, its SQL and version (the "no magic numbers" page)
+    5_Models.py        — Phase 4: model skill, operating point, bias audit, drift, live scoring
+    6_Ask_Meridian.py  — Phase 5: NL→SQL with the guardrail on screen, refusals included
+    7_Governance.py    — Phase 5: lineage, documented grains, PII policy, assistant counters
 
-Every page reads `metrics/kpi_definitions.yaml` through `src.kpi`; there is no aggregation SQL in
-the app. Each rendered number carries an expandable SQL trace.
+Every BI page reads `metrics/kpi_definitions.yaml` through `src.kpi`; there is no aggregation SQL in
+the app. Each rendered number carries an expandable SQL trace. The Models page reads training
+artefacts, and the Ask page goes through `genai.sql_guard` — neither invents a number.
 """
 
 from __future__ import annotations
@@ -110,8 +114,9 @@ the gold star schema. Open any **SQL trace** expander to see the statement behin
 | **Silver** | cleaned, typed, deduplicated, PII-masked (zip → region) | dbt `models/silver/` |
 | **Gold** | star schema: 2 facts + 7 dimensions, documented grains | dbt `models/gold/` |
 | **KPI** | 33 versioned metric definitions, one SQL statement each | `metrics/kpi_definitions.yaml` |
-| **BI** | this app: Executive · Operations · Customer 360 · KPI catalogue · Models | `app/` |
+| **BI** | this app: Executive · Operations · Customer 360 · KPI catalogue · Models · Ask · Governance | `app/` |
 | **ML** | late-delivery risk + repurchase propensity, MLflow-tracked, bias-audited, drift-monitored | `ml/` |
+| **GenAI** | Ask Meridian: NL→SQL behind a parsed guard, 30-question eval, logged to Supabase | `genai/` |
         """
     )
     store = kpi.load_store()

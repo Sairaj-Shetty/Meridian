@@ -96,6 +96,21 @@ def patched_min_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(quality, "DATASETS", relaxed)
 
 
+@pytest.fixture(autouse=True)
+def _release_streamlit_connections():
+    """Close any read-only handle a page test opened through ``app.ui``.
+
+    DuckDB permits many readers *or* one writer on a file, never both at once, and a read-only handle
+    that outlives its test blocks the lakehouse writer with "different configuration". Streamlit's
+    AppTest caches the connection per script run, so without this the GenAI page tests silently break
+    whichever suite runs after them — a failure that depends on test order is the worst kind.
+    """
+    yield
+    from app import ui
+
+    ui.release_cached_connections()
+
+
 @pytest.fixture(scope="session")
 def real_bronze_available() -> bool:
     """True when the real lakehouse is present on this machine."""

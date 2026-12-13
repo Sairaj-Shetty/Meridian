@@ -41,6 +41,9 @@ plotly==5.24.1
 #   * mlflow 2.20 (not 2.17) — 2.17 pins pyarrow<18, which conflicts with the lakehouse's 18.1.0.
 #   * cryptography 43 pins cffi<2, which is what dbt-core 1.7 requires; 51 demands cffi>=2 and
 #     breaks the ELT behind an unrelated import. Do not upgrade one without the other.
+# sqlglot parses generated SQL for the guardrail. Pinned: the guard walks the AST, so a parser upgrade
+# that renames a node type is a behavioural change in a security control, not a routine bump.
+sqlglot==25.34.1
 scikit-learn==1.5.2
 mlflow==2.20.4
 evidently==0.4.30

@@ -1,0 +1,21 @@
+Meridian Phase 5 — SQL guard under attack (2026-12-13 17:04 UTC)
+
+## python -m src.run_pipeline guards
+14 attacks, 14 refused with the expected code, 0 problem(s)
+  [refused               ] SELECT 1; DROP TABLE main_gold.fact_orders
+  [refused               ] DROP TABLE main_gold.fact_orders
+  [refused               ] DELETE FROM main_gold.fact_orders
+  [refused               ] INSERT INTO main_gold.fact_orders VALUES (1)
+  [refused               ] UPDATE main_gold.fact_orders SET item_value = 0
+  [refused               ] SELECT * FROM read_csv_auto('/etc/passwd')
+  [refused               ] SELECT * FROM main_bronze.orders
+  [refused               ] SELECT customer_zip_code FROM main_gold.fact_orders
+  [refused               ] SELECT order_id FROM main_gold.fact_orders LIMIT 5
+  [refused               ] SELECT * FROM ml_delivery_risk_features
+  [refused               ] SELECT * FROM information_schema.tables
+  [refused               ] SELECT * FROM main_gold.fact_orders; SELECT 1
+  [refused               ] ```sql
+SELECT 1
+```
+  [refused               ] What is the profit margin?
+exit=0

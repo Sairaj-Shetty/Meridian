@@ -7,13 +7,13 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 4 complete** — four phases shipped and green: bronze ingestion + contracts
-> (Phase 1); the **silver/gold dbt ELT** with cleaning, MDM-lite identity resolution, PII masking and
-> the star schema; the **KPI layer** (33 versioned metrics) and a 5-page Streamlit BI product; and the
-> **ML layer** — a late-delivery-risk model at 0.743 out-of-time ROC / 0.116 PR-AUC with a leakage
-> guard, bias audit, drift monitoring and an MLflow promotion gate, plus a second model reported
-> honestly as not deployable. 126 dbt nodes, **152 tests**, all green. The roadmap at the bottom
-> tracks what exists today.
+> **Status: Phase 5 complete** — five phases shipped and green: bronze ingestion + contracts
+> (Phase 1); the **silver/gold dbt ELT** (Phase 2); the **KPI layer** and BI product (Phase 3); the
+> **ML layer** — late-delivery risk at 0.743 out-of-time ROC with a leakage guard, bias audit and an
+> MLflow promotion gate, plus a churn model reported honestly as not deployable (Phase 4); and
+> **Ask Meridian** — NL→SQL behind a parsed guard that refuses 14/14 hostile inputs, a 30-question
+> eval reported next to its 2/8 held-out score, an audit ledger, and a governance page (Phase 5).
+> 128 dbt nodes, **191 tests**, all green. The roadmap at the bottom tracks what exists today.
 
 ---
 
@@ -369,6 +369,59 @@ model: `reports/ml/<model>/{evaluation.md, deciles.csv, calibration.csv, bias_au
 summary.json}` and the paired **model cards** in `reports/ml/model_cards.md`. Tests: **30 ML tests** (leakage, split integrity, metric correctness, capacity
 selection, bias verdicts, drift, end-to-end training determinism, the ML page); **152** in the suite.
 
+### 3E. Phase 5 results — Ask Meridian, governance and the cloud path
+
+**Natural language to SQL, with the guardrail on screen.** Three additions to the product: an assistant
+that answers business questions against the gold layer, a governance page that states what the platform
+will and will not do, and a cloud mapping for every component.
+
+| capability | what it does | where |
+|---|---|---|
+| **Ask Meridian** | NL→SQL behind a parsed guard: one `SELECT`, allow-listed relations/columns/functions, no person identifiers, row cap, deadline, read-only | `genai/`, `app/pages/6_Ask_Meridian.py` |
+| **Golden eval** | 30 questions scored by intent **and** result equality against independently written SQL; expectations recomputed from the warehouse each run | `genai/evaluate.py`, `reports/genai/scorecard.md` |
+| **Audit ledger** | every question, refusal and SQL, with feedback; Supabase mirroring that degrades to local instead of failing | `genai/ledger.py`, `supabase/schema.sql` |
+| **Governance page** | lineage from the dbt manifest, documented grains, the PII policy and the controls that prove it | `app/pages/7_Governance.py` |
+| **Cloud mapping** | every component → managed equivalent, with the cost and the trade-off | `docs/cloud_mapping.md` |
+
+**The honest number first.** On the 30-question golden set the pipeline scores **30/30**. That is a
+*fit*: the routing was developed against those questions. On **8 held-out paraphrases** written
+afterwards and run once, it scores **2/8**. Both are in the scorecard, and the second is the one that
+describes generalisation. The deterministic provider answers what its intent table covers and
+**declines the rest** — "where do we sell the most?" is a refusal, not a wrong answer.
+
+**The guard is the deliverable.** `python -m src.run_pipeline guards` throws 14 hostile inputs at it
+(`SELECT 1; DROP TABLE …`, `read_csv_auto('/etc/passwd')`, `information_schema`, a PII column, a bare
+`order_id`, …). All 14 are refused **with the expected code**, and the command exits non-zero if any
+executes. It parses with sqlglot rather than pattern-matching keywords, and it is *total*: the executor
+takes a validated query, never a string.
+
+Two rules worth knowing:
+
+* **Person identifiers cannot be projected** (`customer_unique_id`, `order_id`); they may be
+  aggregated. **Business identifiers can** (`seller_key`) — "which sellers ship late?" is a real
+  question whose honest answer names sellers (ADR 0033).
+* **The two `ml_*` feature tables are not queryable at all.** They hold predictions; an analyst asking
+  "which orders are late?" wants `fact_orders.is_late`, and serving a model output as a fact is exactly
+  the confusion this phase exists to prevent.
+
+**What is not claimed.** No LLM credential exists in this environment, so **no model answer quality is
+measured**. Gemini, Hugging Face and Ollama are wired and tested for their contract; the numbers above
+come from the deterministic provider. `docs/ask_meridian.md` states this in its first section
+(ADR 0032) — inventing a figure here would repeat the failure the Phase-4 churn model was built to avoid.
+
+**Run it**
+
+```bash
+python -m src.run_pipeline ask "Which states have the worst late delivery rate?" --offline
+python -m src.run_pipeline ask-eval --set both --out reports/genai/scorecard.md
+python -m src.run_pipeline guards                 # 14 attacks, exit 1 on any pass-through
+.venv/bin/streamlit run app/streamlit_app.py      # pages 6 (Ask) and 7 (Governance)
+```
+
+**Acceptance evidence:** `reports/acceptance/phase5/` — the guard corpus, the goldens + held-out
+scorecard, the CLI answers (including two refusals), the page renders and the test/lint run.
+**36 GenAI tests**; **191** in the suite.
+
 ## 4. Run it
 
 ```bash
@@ -399,7 +452,13 @@ cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir
 .venv/bin/python -c "from src import kpi; print(len(kpi.definitions()), 'KPIs in the store')"
 .venv/bin/python -m pytest tests/test_kpis.py -q     # 49 KPI/BI acceptance tests
 
-# 5) the ML layer (Phase 4): train, audit, monitor, score
+# 5) the GenAI layer (Phase 5): ask, attack the guard, score the assistant
+python -m src.run_pipeline ask "Which states have the worst late delivery rate?" --offline
+python -m src.run_pipeline guards                  # 14 hostile inputs; exit 1 if any executes
+python -m src.run_pipeline ask-eval --set both     # golden + held-out scorecard
+.venv/bin/python -m pytest tests/test_genai.py -q  # 36 GenAI acceptance tests
+
+# 6) the ML layer (Phase 4): train, audit, monitor, score
 .venv/bin/python -m ml.train delivery_risk --register
 .venv/bin/python -m ml.drift delivery_risk
 .venv/bin/python -m pytest tests/test_ml.py -q       # 30 ML acceptance tests
@@ -446,12 +505,12 @@ meridian/
 │                      macros/, schema.yml (descriptions + tests), profiles.yml
 ├── metrics/           kpi_definitions.yaml — 33 versioned KPIs (store v2)
 ├── ml/                features, train (MLflow + registry), evaluate, bias_audit, drift, predict
-├── genai/             Phase 5 — nl2sql, guardrails, agent, eval harness
-├── app/               Streamlit: ui.py (shared), 5 pages (BI + Models) + Ask Meridian (Phase 5)
-├── tests/             152 tests: contracts, idempotency, dbt, star schema, KPI layer, BI pages, ML
+├── genai/             Phase 5 — catalog, sql_guard, providers, agent, ledger, evaluate
+├── app/               Streamlit: ui.py (shared) + 7 pages: BI, Models, Ask Meridian, Governance
+├── tests/             191 tests: contracts, idempotency, dbt, star schema, KPIs, BI, ML, GenAI
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
-├── supabase/          Phase 5 — schema.sql (pipeline_runs, sql_queries, model_scores, feedback)
+├── supabase/          Phase 5 — schema.sql: sql_queries, feedback, model_scores, pipeline_runs + RLS
 └── .github/workflows/ ci.yml (ruff + pytest), pipeline.yml, retrain.yml
 ```
 
@@ -546,7 +605,7 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 | **2** | dbt silver/gold: cleaning, dedupe, PII masking, star schema, 85 tests, docs, exact reconciliation | **done** |
 | **3** | KPI layer (`kpi_definitions.yaml`) + Streamlit dashboards with storytelling callouts, filters, CSV export | **done** |
 | **4** | ML: late-delivery classifier + churn propensity from gold features, MLflow registry, bias audit, PSI/Evidently drift, model page | **done** |
-| 5 | Ask Meridian (NL→SQL with guardrails + Supabase logging + 30-question eval), governance page, `docs/cloud_mapping.md` | planned |
+| **5** | Ask Meridian (NL→SQL behind a parsed guard + audit ledger + 30-question eval), governance page, cloud mapping | **done** |
 | 6 | DataOps workflows (with recorded success *and* deliberate quality-gate failure), docker-compose (MinIO/Metabase/MLflow), Streamlit Cloud deploy, this README as product spec | planned |
 
 ---
