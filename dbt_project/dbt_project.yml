@@ -36,9 +36,6 @@ models:
       # Tags are explicit rather than inherited: dbt 1.7 does not merge `+tags` down the tree,
       # so `--select tag:silver` would silently match nothing (caught by the first dbt run).
       +tags: ['silver']
-      staging:
-        +materialized: view
-        +tags: ['silver', 'staging']
     gold:
       +schema: gold
       +materialized: table
@@ -48,11 +45,6 @@ models:
       +persist_docs:
         relation: true
         columns: true
-
-seeds:
-  meridian:
-    +schema: seeds
-    +quote_columns: false
 
 on-run-start:
   - "{{ log('Meridian ELT starting — target ' ~ target.name ~ ' on ' ~ target.path, info=True) }}"

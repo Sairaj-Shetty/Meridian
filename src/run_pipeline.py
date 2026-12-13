@@ -182,13 +182,13 @@ def cmd_dbt(args: argparse.Namespace, settings: Settings) -> int:
     import subprocess
 
     dbt_bin = shutil.which("dbt") or str(Path(sys.executable).parent / "dbt")
-    project_dir = settings.repo_root / "dbt_project"
+    project_dir = settings.dbt_project_dir
     env = {
         **os.environ,
         "MERIDIAN_DUCKDB_PATH": str(settings.duckdb_path),
         # dbt thread count: serial execution is deliberately slow-but-safe for a single-writer
         # DuckDB file. Tests are cheap; model builds are seconds. Exposed for CI tuning.
-        "DBT_THREADS": os.getenv("DBT_THREADS", "4"),
+        "DBT_THREADS": os.getenv("DBT_THREADS", "1"),
     }
     command = [dbt_bin, "build", "--profiles-dir", str(project_dir), "--project-dir", str(project_dir)]
     if getattr(args, "full_refresh", False):
@@ -221,7 +221,7 @@ def cmd_reconcile_layers(args: argparse.Namespace, settings: Settings) -> int:
 def cmd_docs(args: argparse.Namespace, settings: Settings) -> int:
     """Generate the gold data dictionary and the dbt lineage graph."""
     run_id = getattr(args, "run_id", None) or _new_run_id()
-    manifest = settings.repo_root / "dbt_project" / "target" / "manifest.json"
+    manifest = settings.dbt_project_dir / "target" / "manifest.json"
     conn = db.connect(settings=settings)
     try:
         relations = docs.build_dictionary(conn, manifest)
