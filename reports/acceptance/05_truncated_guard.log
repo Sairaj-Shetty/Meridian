@@ -1,0 +1,9 @@
+2026-12-13 03:49:06,240 INFO    ingest.load_raw :: run acc-05: ingesting 1 dataset(s) into /tmp/meridian_acceptance/data/lakehouse/bronze
+2026-12-13 03:49:06,256 WARNING ingest.load_raw :: [customers] source bytes differ from the accepted version (983a422239e1 -> 4e8278380b54); refreshing. The checksum only advances if this file passes validation.
+2026-12-13 03:49:06,325 ERROR   ingest.load_raw :: [customers] FAILED: customers: volume guard tripped — 39,999 rows now vs 99,441 last run (40.2% < 90%). Likely truncation or a partial download.
+FAILED customers: customers: volume guard tripped — 39,999 rows now vs 99,441 last run (40.2% < 90%). Likely truncation or a partial download.
+
+run acc-05
+dataset             status            rows        checks    secs
+customers           failed               0           0/0    0.08
+total rows landed this run: 0 | unchanged: 0 | failed: 1

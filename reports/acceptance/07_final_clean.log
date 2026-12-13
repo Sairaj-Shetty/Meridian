@@ -1,0 +1,23 @@
+2026-12-13 03:49:07,770 INFO    ingest.load_raw :: run acc-07: ingesting 9 dataset(s) into /tmp/meridian_acceptance/data/lakehouse/bronze
+2026-12-13 03:49:07,807 INFO    ingest.load_raw :: [customers] unchanged (983a422239e1)
+2026-12-13 03:49:07,897 INFO    ingest.load_raw :: [geolocation] unchanged (b514f6fc991b)
+2026-12-13 03:49:07,925 INFO    ingest.load_raw :: [order_items] unchanged (0bc4d068c4fe)
+2026-12-13 03:49:07,939 INFO    ingest.load_raw :: [order_payments] unchanged (4f713964f281)
+2026-12-13 03:49:07,967 INFO    ingest.load_raw :: [order_reviews] unchanged (012b61c7593e)
+2026-12-13 03:49:07,999 INFO    ingest.load_raw :: [orders] unchanged (8df58ef3d2d7)
+2026-12-13 03:49:08,008 INFO    ingest.load_raw :: [products] unchanged (3e6569628a17)
+2026-12-13 03:49:08,013 INFO    ingest.load_raw :: [sellers] unchanged (1f643d2b9503)
+2026-12-13 03:49:08,016 INFO    ingest.load_raw :: [category_translation] unchanged (a81f0d1f27b2)
+
+run acc-07
+dataset             status            rows        checks    secs
+customers           unchanged       99,441           0/0   0.032
+geolocation         unchanged    1,000,163           0/0   0.088
+order_items         unchanged      112,650           0/0   0.027
+order_payments      unchanged      103,886           0/0   0.015
+order_reviews       unchanged       99,224           0/0   0.028
+orders              unchanged       99,441           0/0   0.032
+products            unchanged       32,951           0/0   0.009
+sellers             unchanged        3,095           0/0   0.004
+category_translationunchanged           71           0/0   0.003
+total rows landed this run: 0 | unchanged: 9 | failed: 0

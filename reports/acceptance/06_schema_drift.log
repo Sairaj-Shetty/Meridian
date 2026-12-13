@@ -1,0 +1,9 @@
+2026-12-13 03:49:07,065 INFO    ingest.load_raw :: run acc-06: ingesting 1 dataset(s) into /tmp/meridian_acceptance/data/lakehouse/bronze
+2026-12-13 03:49:07,075 WARNING ingest.load_raw :: [sellers] source bytes differ from the accepted version (1f643d2b9503 -> 320f60e688a4); refreshing. The checksum only advances if this file passes validation.
+2026-12-13 03:49:07,093 ERROR   ingest.load_raw :: [sellers] FAILED: sellers: schema drift. expected ['seller_id', 'seller_zip_code_prefix', 'seller_city', 'seller_state'] got ['seller_id', 'seller_zip_code_prefix', 'seller_town', 'seller_state']. Source schema changes must go through a contract PR (see DECISIONS 0002).
+FAILED sellers: sellers: schema drift. expected ['seller_id', 'seller_zip_code_prefix', 'seller_city', 'seller_state'] got ['seller_id', 'seller_zip_code_prefix', 'seller_town', 'seller_state']. Source schema changes must go through a contract PR (see DECISIONS 0002).
+
+run acc-06
+dataset             status            rows        checks    secs
+sellers             failed               0           0/0   0.024
+total rows landed this run: 0 | unchanged: 0 | failed: 1

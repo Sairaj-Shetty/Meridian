@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------- data & artefacts
+data/
+logs/
+*.duckdb
+*.duckdb.wal
+*.parquet
+!tests/data/**/*.parquet
+*.tmp
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+build/
+dist/
+.mlx/
+
+# ---------------------------------------------------------------- dbt
+dbt_project/target/
+dbt_project/dbt_packages/
+dbt_project/logs/
+dbt_project/.user.yml
+profiles.yml
+!dbt_project/profiles.yml.ci
+
+# ---------------------------------------------------------------- reports & models
+# Reports are generated from real data on every run; they are reproducible build outputs,
+# not source. The acceptance evidence logs are the exception and are committed deliberately.
+reports/*.json
+reports/*.md
+reports/figures/
+!reports/acceptance/**
+ml/models/
+ml/runs/
+mlruns/
+mlartifacts/
+artifacts/
+
+# ---------------------------------------------------------------- secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+.kaggle/
+kaggle.json
+hf_token*
+.netrc
+
+# ---------------------------------------------------------------- editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# ---------------------------------------------------------------- build outputs of this platform
+# Reports are regenerated from real data by `run_pipeline bronze`; they are reproducible build
+# outputs and are not committed (each run overwrites them). The acceptance evidence logs ARE
+# committed, deliberately, as the Phase-1 proof.
+reports/eda_report.json
+reports/eda_report.md
+reports/quality_report.json
+reports/ingestion_summary.json
+reports/reconciliation.json
+reports/reconciliation.md
+reports/figures/
