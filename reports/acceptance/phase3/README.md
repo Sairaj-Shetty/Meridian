@@ -8,8 +8,8 @@ log is the captured stdout of the command named in it.
 |---|---|---|---|---|---|
 | 01 | execute every KPI in the store | sweep script (see header of the log) | 33/33 green, no error card | **exit 0**, `33 passed, 0 failed, total 1.14 s` | `kpi_sweep.log` |
 | 02 | render every page headless | `streamlit.testing.v1.AppTest` | no exception on any page, real values | **exit 0**, 5 pages, `failures: 0` | `apptest.log` |
-| 03 | KPI acceptance tests | `pytest tests/test_kpis.py -q` | all green | **48 passed** (16 of them without any data — the fast CI job runs those) | `tests_and_lint.log` |
-| 04 | full suite (no regression in Phases 1–2) | `pytest -q` | all green | **120 passed** | `tests_and_lint.log` |
+| 03 | KPI acceptance tests | `pytest tests/test_kpis.py -q` | all green | **49 passed** (16 of them without any data — the fast CI job runs those) | `tests_and_lint.log` |
+| 04 | full suite (no regression in Phases 1–2) | `pytest -q` | all green | **121 passed** | `tests_and_lint.log` |
 | 05 | lint | `ruff check .` | clean | **All checks passed!** | `tests_and_lint.log` |
 
 ## What each log proves
@@ -34,16 +34,18 @@ catalogue page, executed rather than asserted.
 
 **`tests_and_lint.log`** — the automated gates. The `-m "not lakehouse"` line is what the fast CI job
 executes before any data is downloaded: 16 store-structure and SQL-safety tests prove the KPI file
-itself is well-formed and cannot write, without needing a lakehouse. `tests/test_kpis.py` (48 tests) covers store structure,
+itself is well-formed and cannot write, without needing a lakehouse. `tests/test_kpis.py` (49 tests) covers store structure,
 SQL safety, execution, reconciliation to the gold facts, filter semantics, catalogue integrity and the
-four pages. The full suite (120 tests) proves Phase 3 did not regress Phases 1–2. Ruff is clean.
+four pages. The full suite (121 tests) proves Phase 3 did not regress Phases 1–2. Ruff is clean.
 
 ## Notes a reviewer should read
 
-* The KPI window total (R$ 13,591,498.70) is **not** the full-history total (R$ 13,591,643.70). The
-  145.00 BRL gap is exactly the value booked in the truncated 2018-09/10 tail, which the default
-  window excludes. `test_kpi_window_is_a_subset_of_full_history_and_the_gap_is_explained` recomputes
-  the tail and requires the two to add back to the full total.
+* The KPI window total (R$ 13,591,498.70) is **not** the full-history total (R$ 13,591,643.70), and
+  the window counts 99,420 orders against 99,441 in full history. Both differences are the same
+  boundary: bounds are half-open and `date_to` is the day *after* the last complete month, so the 21
+  orders booked on/after 2018-08-31 are tail. Two tests pin this —
+  `test_kpi_window_is_a_subset_of_full_history_and_the_gap_is_explained` (value) and
+  `test_window_boundary_is_the_first_day_after_the_last_complete_month` (count).
 * Line-grain region views differ from order-grain region views by ≤0.07 %: 49 source lines carry a
   `customer_state` that differs from their order's. This is a documented source quirk
   (DECISIONS 0025), pinned by a test rather than smoothed away.

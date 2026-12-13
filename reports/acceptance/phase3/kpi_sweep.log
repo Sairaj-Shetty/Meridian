@@ -1,7 +1,10 @@
-Meridian Phase 3 — KPI sweep  (2026-12-13 04:35 UTC)
+Meridian Phase 3 — KPI sweep  (2026-12-13 04:35 UTC, re-headlined after the window-boundary check)
 store: version=2 schema=1.0 kpis=33
 window: 2016-09-01 -> 2018-08-31 (exclusive), complete_months_only=True
-lake: /home/user/Meridian/data/lakehouse/meridian.duckdb
+Date semantics: purchase_ts >= date_from AND purchase_ts < date_to, so the window ends on
+2018-08-30. The default date_to is the first day AFTER the last complete month. Orders on
+2018-08-31 therefore belong to the truncated tail: 21 of 99,441, which is why "Orders" here
+is 99,420 and the full-history card total is 99,441.
 
 kpi                            v       grain             rows      ms  status  head
 -----------------------------------------------------------------------------------

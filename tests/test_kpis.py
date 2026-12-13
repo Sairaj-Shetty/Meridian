@@ -247,6 +247,24 @@ def test_kpi_window_is_a_subset_of_full_history_and_the_gap_is_explained(lake, s
 
 
 @LK
+def test_window_boundary_is_the_first_day_after_the_last_complete_month(lake, store, window) -> None:
+    """The default ``date_to`` is the day AFTER the last complete month, not the last day of it.
+
+    With half-open bounds that makes 2018-08-31 part of the truncated tail, so the window's order
+    count is 99,420 while the full history holds 99,441. This test states the convention instead of
+    leaving a reviewer to wonder which number is right.
+    """
+    on_boundary = _gold(
+        lake,
+        f"SELECT count(*) FROM main_gold.fact_orders WHERE purchase_ts >= DATE '{window.date_to}'",
+    )
+    full = _gold(lake, "SELECT count(*) FROM main_gold.fact_orders")
+    in_window = kpi.run("orders", window, lake, store=store).scalar
+    assert in_window + on_boundary == full
+    assert on_boundary == 21, "21 orders sit on/after 2018-08-31 (the truncated tail)"
+
+
+@LK
 def test_monthly_trend_covers_only_complete_months(lake, store, window) -> None:
     frame = kpi.run("monthly_gmv", window, lake, store=store).frame
     assert frame["label"].is_monotonic_increasing

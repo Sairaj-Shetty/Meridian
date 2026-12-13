@@ -250,19 +250,25 @@ parameters, the latency and **the filters it had to drop**.
 | definitions | 33 versioned KPIs, one file, one source of truth | `metrics/kpi_definitions.yaml` |
 | runtime | validate → build filters → execute → trace | `src/kpi.py` |
 | surface | 4 Streamlit pages, no aggregation SQL | `app/streamlit_app.py`, `app/pages/` |
-| guarantee | 48 tests: structure, safety, execution, reconciliation, filters, rendering | `tests/test_kpis.py` |
+| guarantee | 49 tests: structure, safety, execution, reconciliation, filters, rendering | `tests/test_kpis.py` |
 
 **Headline numbers** (default window 2016-09-01 → 2018-08-31, complete months only — every figure
 below comes from one KPI in the store):
 
 | KPI | value | KPI | value |
 |---|---|---|---|
-| GMV | R$ 13,591,498.70 | Orders | 99,421 |
+| GMV | R$ 13,591,498.70 | Orders | 99,420 |
 | AOV (mean / median) | R$ 137.75 / R$ 86.90 | Freight | R$ 2,251,888.08 (16.57% of GMV) |
 | On-time delivery | 91.89% (96,470 delivered, 7,826 late) | Average review score | 4.09 (98,653 reviews) |
 | Repeat purchase rate | 3.12% (2,997 of 96,096) | NPS proxy | +62.40% |
 | Top-10 seller share | 13.15% of 3,095 sellers | Cancellation rate | 0.61% |
 | Median / p90 / p99 delivery | 10.2 / 23.1 / 46.1 days | Late carrier hand-offs | 10,423 lines |
+
+Windows are half-open (`purchase_ts >= date_from AND purchase_ts < date_to`), and the default
+`date_to` is the day *after* the last complete month. So the window ends on 2018-08-30 and 21
+orders booked on 2018-08-31 belong to the truncated tail — hence 99,420 in the KPI window
+against 99,441 in full history. The landing page shows the full-history count; both are correct
+and the convention is asserted by `test_window_boundary_is_the_first_day_after_the_last_complete_month`.
 
 **The four pages, and the review each one serves.**
 
@@ -294,7 +300,7 @@ expander showing its id, version, bound parameters, the exact SQL, the grain and
 catalogue page the same expander is open by default.
 
 **Acceptance evidence:** `reports/acceptance/phase3/` — the KPI sweep log (33/33), the `AppTest`
-transcript for all four pages, and the pytest/ruff output. Tests: **120 passed**; ruff clean.
+transcript for all four pages, and the pytest/ruff output. Tests: **121 passed**; ruff clean.
 
 ## 4. Run it
 
@@ -324,7 +330,7 @@ cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir
 #    pages: Executive · Operations · Customer 360 · KPI catalogue
 #    the app opens DuckDB read-only; it cannot write to the lake
 .venv/bin/python -c "from src import kpi; print(len(kpi.definitions()), 'KPIs in the store')"
-.venv/bin/python -m pytest tests/test_kpis.py -q     # 48 KPI/BI acceptance tests
+.venv/bin/python -m pytest tests/test_kpis.py -q     # 49 KPI/BI acceptance tests
 
 # 5) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest

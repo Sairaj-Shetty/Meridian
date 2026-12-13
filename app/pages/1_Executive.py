@@ -40,7 +40,8 @@ def _delta_context(results: dict[str, kpi.KpiResult], conn) -> dict[str, str]:
     """Compare the selected window with the immediately preceding window of equal length.
 
     This is computed by re-running the *same* KPI definitions with a shifted window, so the
-    comparison cannot drift from the KPI it describes.
+    comparison cannot drift from the KPI it describes. Windows are half-open (``purchase_ts <
+    date_to``), so the span is day-count and the end bound is not counted twice.
     """
     filters = results["gmv"].filters
     from datetime import date, timedelta
