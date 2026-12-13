@@ -110,7 +110,8 @@ the gold star schema. Open any **SQL trace** expander to see the statement behin
 | **Silver** | cleaned, typed, deduplicated, PII-masked (zip → region) | dbt `models/silver/` |
 | **Gold** | star schema: 2 facts + 7 dimensions, documented grains | dbt `models/gold/` |
 | **KPI** | 33 versioned metric definitions, one SQL statement each | `metrics/kpi_definitions.yaml` |
-| **BI** | this app: Executive · Operations · Customer 360 · KPI catalogue | `app/` |
+| **BI** | this app: Executive · Operations · Customer 360 · KPI catalogue · Models | `app/` |
+| **ML** | late-delivery risk + repurchase propensity, MLflow-tracked, bias-audited, drift-monitored | `ml/` |
         """
     )
     store = kpi.load_store()

@@ -119,6 +119,32 @@ jobs:
       - name: BI pages render headless (AppTest)
         run: pytest -q tests/test_kpis.py -k "streamlit_page or executive_page or operations_page or catalogue_page"
 
+      # Phase 4 gate: the delivery model must train on the real gold feature table and clear the
+      # skill floor it claims in the README (ROC >= 0.70, PR-AUC >= 0.08 out-of-time). A feature
+      # change that quietly costs skill — or a leakage guard that starts passing — fails here.
+      - name: ML model trains and clears the skill floor
+        run: |
+          mkdir -p reports/ml
+          python -m ml.train delivery_risk --json > reports/ml/ci_delivery_risk.json
+          python - <<'PY'
+          import json
+          summary = json.load(open("reports/ml/ci_delivery_risk.json"))[0]
+          test = summary["test_metrics"]
+          assert test["roc_auc"] >= 0.70, test
+          assert test["pr_auc"] >= 0.08, test
+          assert test["n"] > 10_000, test
+          print("delivery_risk out-of-time:", round(test["roc_auc"], 4), round(test["pr_auc"], 4))
+          PY
+
+      # Phase 4 gate: drift monitoring must run end to end and write its report.
+      - name: Drift monitoring runs
+        run: |
+          python -m ml.drift delivery_risk
+          test -s reports/ml/delivery_risk/drift.md
+
+      - name: Models page renders headless (AppTest)
+        run: pytest -q tests/test_ml.py -k "page"
+
       - name: Upload reports and docs
         if: always()
         uses: actions/upload-artifact@v4
@@ -128,6 +154,7 @@ jobs:
             reports/*.md
             reports/*.json
             reports/figures/
+            reports/ml/
             reports/kpi_sweep.md
             docs/*.md
             dbt_project/target/manifest.json

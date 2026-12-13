@@ -18,8 +18,8 @@ yet implemented — the phase is named).
 | 0010 | Customer identity resolution (MDM-lite) on `customer_unique_id` | **Accepted — implemented** | 2 |
 | 0011 | Star schema grain: `fact_order_items` = order line, `fact_orders` = order header | **Accepted — implemented** | 2 |
 | 0012 | KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code | **Accepted — implemented** | 3 |
-| 0013 | ML features are built by dbt in gold, never recomputed in Python | Draft | 4 |
-| 0014 | Model promotion requires a ≥1 % PR-AUC improvement over the registered model | Draft | 4 |
+| 0013 | ML features are built by dbt in gold, never recomputed in Python | **Accepted — implemented** | 4 |
+| 0014 | Model promotion requires a ≥1 % PR-AUC improvement over the registered model | **Accepted — implemented** | 4 |
 | 0015 | GenAI SQL execution: read-only connection, SELECT-only AST, row cap, timeout, full log | Draft | 5 |
 | 0016 | LLM is optional: rule-based NL→SQL fallback is a first-class code path | Draft | 5 |
 | 0017 | dbt-duckdb pinned to the 1.7 LTS line | Accepted | 1 |
@@ -33,6 +33,9 @@ yet implemented — the phase is named).
 | 0025 | Every KPI declares its grain and its supported filters; unsupported filters are dropped *and reported* | Accepted — implemented | 3 |
 | 0026 | Percent KPIs store 0..1 ratios; the formatter is the only place that multiplies by 100 | Accepted — implemented | 3 |
 | 0027 | BI page structure: four pages, no aggregation SQL outside the KPI layer, AppTest in CI | Accepted — implemented | 3 |
+| 0028 | Point-in-time features and a leakage guard, not a comment | Accepted — implemented | 4 |
+| 0029 | Select on validation at a capacity, score test once | Accepted — implemented | 4 |
+| 0030 | Two models, one of them honestly undeliverable | Accepted — implemented | 4 |
 
 ---
 
@@ -531,3 +534,74 @@ KPI store, filters that work, CSV export, and a visible SQL trace.
 **Consequences.** The pages cannot drift from the definitions, and CI catches a broken KPI before a
 reviewer does. The cost is that a new visualisation needs a KPI in the store first — which is the
 point.
+
+---
+
+## 0028 — Point-in-time features and a leakage guard, not a comment
+
+**Status:** Accepted — implemented in `dbt_project/models/gold/ml_delivery_risk_features.sql` + `ml/features.py`
+
+**Context.** The delivery model predicts whether an order will miss its promised delivery date. The
+temptation is to train on everything in the fact table: delivery days, the review score, the carrier
+hand-off. All of those are known only *after* the decision the model is meant to support (deciding at
+approval which orders need expediting). A model trained that way scores beautifully offline and is
+useless in production.
+
+**Decision.**
+
+1. Features are built in dbt with an explicit `decision_ts`, and every one of them is knowable at
+   approval. Seller and customer history are aggregated with a join predicate
+   (`hist.purchase_ts < self.purchase_ts`) that *cannot* see the row itself.
+2. Labels end in `_target`. `assert_no_leakage` inspects the specification — not the data, so an empty
+   fold cannot skip it — and rejects identifiers, timestamps, `*_target` columns and a per-spec list of
+   post-decision tokens.
+3. One exception is stated rather than smuggled: the churn model *is* allowed pre-observation delivery
+   and review history, because that history closed before its observation date. That is why
+   `forbidden_tokens` is per-spec.
+
+**Consequences.** `tests/test_ml.py` proves the guard fires on an injected post-decision column and an
+identifier. Adding a promising new column now requires saying, in code, why it was knowable in time.
+
+---
+
+## 0029 — Select on validation at a capacity, score test once
+
+**Status:** Accepted — implemented in `ml/train.py` + `ml/evaluate.py`
+
+**Context.** Three traps were hit while building Phase 4, and each one is a rule now:
+
+* **Tuning against test.** The first candidate grid was compared by eyeballing test PR-AUC across
+  runs. That silently turns the reported score into a training statistic. Candidate selection now
+  reads the validation fold only, and test is scored exactly once per run.
+* **A precision-target threshold.** Picking "the threshold that reaches 30% precision" produced a
+  threshold with *recall 0.001* — it flagged nine rows. An operations team cannot act on a
+  probability cut; it has a fixed number of expedite slots. The operating point is now a **capacity**
+  ("flag the riskiest 10%"), chosen on validation, which degrades gracefully when a month is worse
+  than expected instead of producing no alerts at all.
+* **A validation window that was a single shock.** The first split validated on 2018‑03 alone — the
+  Brazilian truckers' strike — where the late rate was 21.4% against 6.0% in test. The split is now
+  train ≤2018‑03, validate 2018‑04..05, test 2018‑06..08, and the reason is in the code comment.
+
+**Consequences.** The reported out-of-time numbers are lower than a random split would give
+(ROC 0.743 / PR-AUC 0.116 vs 0.761 / 0.262) and that is the point: they are the numbers a deployment
+would see.
+
+---
+
+## 0030 — Two models, one of them honestly undeliverable
+
+**Status:** Accepted — implemented in `ml/predict.py` (`MIN_DEPLOYABLE_PR_AUC`)
+
+**Context.** Two models were built. Late-delivery risk works: ROC 0.743, PR-AUC 0.116 at a 5.48% base
+rate (2.1× base), 3.0× lift in the riskiest decile. Repurchase propensity does not: ROC 0.611, PR-AUC
+0.013 on a 0.79% base rate. The target is rare and Olist buyers overwhelmingly buy once, so there is
+almost no behavioural signal to learn.
+
+**Decision.** Ship both, but gate the second one. `ml.predict` attaches `deployable=False` to any
+model whose out-of-time PR-AUC is below 0.05, and the app renders a red banner instead of a number to
+act on. The model is still tracked, aged and drift-monitored, because the honest comparison is the
+point — and because the churn model becoming *worth deploying* after better features is a result worth
+being able to see.
+
+**Consequences.** A reviewer sees a failed model reported as a failure. The alternative — quietly
+dropping it, or presenting its ranking as advice — is how ML dashboards lose trust.

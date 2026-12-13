@@ -1,0 +1,152 @@
+{
+  "model": "customer_churn",
+  "threshold": 0.0101,
+  "overall": {
+    "n": 14238,
+    "positives": 112,
+    "base_rate": 0.00787,
+    "flag_rate": 0.10163,
+    "precision": 0.01382,
+    "recall": 0.17857
+  },
+  "groups": [
+    {
+      "attribute": "market_band",
+      "group": "A - large",
+      "n": 5781,
+      "positives": 48,
+      "base_rate": 0.0083,
+      "roc_auc": 0.61785,
+      "pr_auc": 0.01412,
+      "flag_rate": 0.14444,
+      "precision": 0.01317,
+      "recall": 0.22917,
+      "selection_ratio": 1.421,
+      "roc_auc_ratio": 0.858
+    },
+    {
+      "attribute": "market_band",
+      "group": "B - medium",
+      "n": 5085,
+      "positives": 41,
+      "base_rate": 0.00806,
+      "roc_auc": 0.54816,
+      "pr_auc": 0.01067,
+      "flag_rate": 0.08909,
+      "precision": 0.01325,
+      "recall": 0.14634,
+      "selection_ratio": 0.877,
+      "roc_auc_ratio": 0.761
+    },
+    {
+      "attribute": "market_band",
+      "group": "C - small",
+      "n": 2416,
+      "positives": 17,
+      "base_rate": 0.00704,
+      "roc_auc": 0.72045,
+      "pr_auc": 0.04567,
+      "flag_rate": 0.04098,
+      "precision": 0.0303,
+      "recall": 0.17647,
+      "selection_ratio": 0.403,
+      "roc_auc_ratio": 1.0
+    },
+    {
+      "attribute": "market_band",
+      "group": "D - emerging",
+      "n": 956,
+      "positives": 6,
+      "base_rate": 0.00628,
+      "roc_auc": 0.55088,
+      "pr_auc": 0.00982,
+      "flag_rate": 0.06276,
+      "precision": 0.0,
+      "recall": 0.0,
+      "selection_ratio": 0.618,
+      "roc_auc_ratio": 0.765
+    },
+    {
+      "attribute": "customer_region",
+      "group": "Center-West",
+      "n": 854,
+      "positives": 5,
+      "base_rate": 0.00585,
+      "roc_auc": 0.75147,
+      "pr_auc": 0.02933,
+      "flag_rate": 0.09016,
+      "precision": 0.01299,
+      "recall": 0.2,
+      "selection_ratio": 0.887,
+      "roc_auc_ratio": 1.0
+    },
+    {
+      "attribute": "customer_region",
+      "group": "North",
+      "n": 249,
+      "positives": 2,
+      "base_rate": 0.00803,
+      "roc_auc": 0.6498,
+      "pr_auc": 0.0259,
+      "flag_rate": 0.06024,
+      "precision": 0.0,
+      "recall": 0.0,
+      "selection_ratio": 0.593,
+      "roc_auc_ratio": 0.865
+    },
+    {
+      "attribute": "customer_region",
+      "group": "Northeast",
+      "n": 1427,
+      "positives": 9,
+      "base_rate": 0.00631,
+      "roc_auc": 0.72222,
+      "pr_auc": 0.07148,
+      "flag_rate": 0.02873,
+      "precision": 0.04878,
+      "recall": 0.22222,
+      "selection_ratio": 0.283,
+      "roc_auc_ratio": 0.961
+    },
+    {
+      "attribute": "customer_region",
+      "group": "South",
+      "n": 2108,
+      "positives": 17,
+      "base_rate": 0.00806,
+      "roc_auc": 0.44904,
+      "pr_auc": 0.00718,
+      "flag_rate": 0.0759,
+      "precision": 0.0,
+      "recall": 0.0,
+      "selection_ratio": 0.747,
+      "roc_auc_ratio": 0.598
+    },
+    {
+      "attribute": "customer_region",
+      "group": "Southeast",
+      "n": 9600,
+      "positives": 79,
+      "base_rate": 0.00823,
+      "roc_auc": 0.61294,
+      "pr_auc": 0.01347,
+      "flag_rate": 0.12021,
+      "precision": 0.01473,
+      "recall": 0.21519,
+      "selection_ratio": 1.183,
+      "roc_auc_ratio": 0.816
+    }
+  ],
+  "verdicts": [
+    "market_band: ranking is materially weaker for 'B - medium' \u2014 ROC-AUC 0.548 vs 0.720 best (0.76x, floor 0.85) over 5,085 rows. Check for a distinct fulfilment route or a thin-history population the features do not describe.",
+    "market_band: 'D - emerging' is flagged at 0.62x the overall rate (floor 0.80) over 956 rows \u2014 its base rate (0.63%) is lower than average, so the low flag rate is expected \u2014 but the model also ranks this group poorly (0.76x the best), which is the part worth fixing.",
+    "customer_region: ranking is materially weaker for 'South' \u2014 ROC-AUC 0.449 vs 0.751 best (0.60x, floor 0.85) over 2,108 rows. Check for a distinct fulfilment route or a thin-history population the features do not describe.",
+    "customer_region: 'North' is flagged at 0.59x the overall rate (floor 0.80) over 249 rows \u2014 its base rate is 0.80%, HIGHER than the 0.79% overall, so the model is under-flagging a group that is at least as risky as average.",
+    "customer_region: 'South' is flagged at 0.75x the overall rate (floor 0.80) over 2,108 rows \u2014 its base rate is 0.81% against 0.79% overall AND its ranking is weak (0.60x the best group)."
+  ],
+  "limitations": [
+    "The dataset carries NO protected attributes (no gender, race, age, income or disability). This audit therefore measures GEOGRAPHIC and MARKET-SIZE parity, which is a proxy at best. It cannot certify the model as fair; it can only show which groups it serves less well.",
+    "Groups below the minimum size are reported but excluded from ratio verdicts: their rates are noise and acting on them is how an audit loses credibility.",
+    "A selection-rate gap is not automatically a defect. Where the base rate differs, the correct flag rate differs too \u2014 the verdict text prints the base rate so a reader can tell which is which."
+  ]
+}

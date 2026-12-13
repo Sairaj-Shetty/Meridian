@@ -1,0 +1,53 @@
+{
+  "model_name": "delivery_risk",
+  "run_id": "b4e2aad737a4461bb1ffeb1adfaef0ef",
+  "registered": false,
+  "threshold": 0.16237,
+  "test_metrics": {
+    "n": 18603,
+    "positives": 1019,
+    "base_rate": 0.05478,
+    "roc_auc": 0.74346,
+    "pr_auc": 0.116,
+    "brier": 0.05054,
+    "threshold": 0.1624,
+    "precision": 0.13353,
+    "recall": 0.13052,
+    "f1": 0.13201,
+    "accuracy": 0.90598,
+    "true_positives": 133,
+    "false_positives": 863,
+    "true_negatives": 16721,
+    "false_negatives": 886,
+    "calibration_error": 0.01938,
+    "lift_at_decile": 2.325
+  },
+  "valid_metrics": {
+    "n": 13547,
+    "positives": 917,
+    "base_rate": 0.06769,
+    "roc_auc": 0.70912,
+    "pr_auc": 0.18257,
+    "brier": 0.0604,
+    "threshold": 0.1624,
+    "precision": 0.19852,
+    "recall": 0.29335,
+    "f1": 0.2368,
+    "accuracy": 0.872,
+    "true_positives": 269,
+    "false_positives": 1086,
+    "true_negatives": 11544,
+    "false_negatives": 648,
+    "calibration_error": 0.02042,
+    "lift_at_decile": 2.933
+  },
+  "artefacts": {
+    "evaluation": "/home/user/Meridian/reports/ml/delivery_risk/evaluation.md",
+    "deciles": "/home/user/Meridian/reports/ml/delivery_risk/deciles.csv",
+    "calibration": "/home/user/Meridian/reports/ml/delivery_risk/calibration.csv",
+    "bias_audit": "/home/user/Meridian/reports/ml/delivery_risk/bias_audit.md",
+    "bias_audit_json": "/home/user/Meridian/reports/ml/delivery_risk/bias_audit.json",
+    "drift_reference": "/home/user/Meridian/reports/ml/delivery_risk/drift_reference.csv"
+  },
+  "promotion_decision": "rejected: test PR-AUC 0.1160 < incumbent 0.1160 + margin 0.01"
+}

@@ -1,0 +1,19 @@
+Meridian Phase 4 — train + register both models (2026-12-13 15:26 UTC)
+
+## delivery_risk
+
+=== delivery_risk — run b4e2aad737a4461bb1ffeb1adfaef0ef
+  validation : {'n': 13547, 'positives': 917, 'base_rate': 0.06769, 'roc_auc': 0.70912, 'pr_auc': 0.18257, 'brier': 0.0604, 'threshold': 0.1624, 'precision': 0.19852, 'recall': 0.29335, 'f1': 0.2368, 'accuracy': 0.872, 'true_positives': 269, 'false_positives': 1086, 'true_negatives': 11544, 'false_negatives': 648, 'calibration_error': 0.02042, 'lift_at_decile': 2.933}
+  test       : {'n': 18603, 'positives': 1019, 'base_rate': 0.05478, 'roc_auc': 0.74346, 'pr_auc': 0.116, 'brier': 0.05054, 'threshold': 0.1624, 'precision': 0.13353, 'recall': 0.13052, 'f1': 0.13201, 'accuracy': 0.90598, 'true_positives': 133, 'false_positives': 863, 'true_negatives': 16721, 'false_negatives': 886, 'calibration_error': 0.01938, 'lift_at_decile': 2.325}
+  threshold  : 0.1624 (flags 10% of validation)
+  registered : False — rejected: test PR-AUC 0.1160 < incumbent 0.1160 + margin 0.01
+  artefacts  : {'evaluation': 'evaluation.md', 'deciles': 'deciles.csv', 'calibration': 'calibration.csv', 'bias_audit': 'bias_audit.md', 'bias_audit_json': 'bias_audit.json', 'drift_reference': 'drift_reference.csv', 'summary': 'summary.json'}
+
+## customer_churn
+
+=== customer_churn — run 85117719150f455ebdecfdd9dfee38d3
+  validation : {'n': 14237, 'positives': 112, 'base_rate': 0.00787, 'roc_auc': 0.57656, 'pr_auc': 0.01083, 'brier': 0.00794, 'threshold': 0.0101, 'precision': 0.01475, 'recall': 0.1875, 'f1': 0.02734, 'accuracy': 0.89506, 'true_positives': 21, 'false_positives': 1403, 'true_negatives': 12722, 'false_negatives': 91, 'calibration_error': 0.00521, 'lift_at_decile': 1.875}
+  test       : {'n': 14238, 'positives': 112, 'base_rate': 0.00787, 'roc_auc': 0.61118, 'pr_auc': 0.01281, 'brier': 0.0079, 'threshold': 0.0101, 'precision': 0.01382, 'recall': 0.17857, 'f1': 0.02566, 'accuracy': 0.89331, 'true_positives': 20, 'false_positives': 1427, 'true_negatives': 12699, 'false_negatives': 92, 'calibration_error': 0.00519, 'lift_at_decile': 1.785}
+  threshold  : 0.0101 (flags 10% of validation)
+  registered : False — rejected: test PR-AUC 0.0128 < incumbent 0.0128 + margin 0.01
+  artefacts  : {'evaluation': 'evaluation.md', 'deciles': 'deciles.csv', 'calibration': 'calibration.csv', 'bias_audit': 'bias_audit.md', 'bias_audit_json': 'bias_audit.json', 'drift_reference': 'drift_reference.csv', 'summary': 'summary.json'}

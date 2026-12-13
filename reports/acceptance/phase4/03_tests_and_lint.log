@@ -1,0 +1,12 @@
+Meridian Phase 4 — tests + lint (2026-12-13 15:30 UTC)
+
+## pytest tests/test_ml.py -q
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+30 passed, 5 warnings in 13.02s
+
+## pytest -q (full suite)
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+152 passed, 5 warnings in 187.65s (0:03:07)
+
+## ruff check .
+All checks passed!
