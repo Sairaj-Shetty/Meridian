@@ -7,9 +7,10 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 1 complete** — ingestion, bronze lakehouse, data contracts, idempotency,
-> pipeline logging, QA/reconciliation and EDA. Silver/gold dbt models land in Phase 2; the roadmap
-> at the bottom lists exactly what exists today versus what is next.
+> **Status: Phase 2 complete** — bronze ingestion + contracts (Phase 1) and the **silver/gold dbt
+> ELT**: cleaning, deduplication, MDM-lite identity resolution, PII masking, the star schema,
+> 111 dbt nodes (26 models + 85 tests, all green) and an exact bronze→silver→gold reconciliation.
+> The KPI layer and BI dashboards are Phase 3; the roadmap at the bottom tracks what exists today.
 
 ---
 
@@ -156,6 +157,151 @@ CLI behaviour; lakehouse-marked tests assert the pinned real row counts.
 
 ---
 
+## 3B. Phase 2 results — silver, gold and the star schema
+
+Everything below is the output of `python -m src.run_pipeline dbt` (which runs `dbt build` and then
+the layer reconciliation). Raw logs and the generated artefacts are in `reports/` and `docs/`.
+
+### 3B.1 The star schema
+
+| relation | grain | rows | notes |
+|---|---|---:|---|
+| `fact_order_items` | one row per order line `(order_id, order_item_id)` | 112,650 | the only place line revenue may be summed |
+| `fact_orders` | one row per order `order_id` | 99,441 | order-level measures, rolled up upstream |
+| `dim_customer` | one row per resolved person | 96,096 | MDM-lite: 99,441 order ids → 96,096 people |
+| `dim_seller` | one row per seller | 3,095 | city kept (businesses), zip dropped |
+| `dim_product` | one row per product | 32,951 | 610 uncategorised products stay visible |
+| `dim_date` | one calendar day | 1,461 | `is_complete_month` marks the honest window |
+| `dim_geography` | one Brazilian state (UF) | 27 | PII-safe: prefix aggregated away |
+| `dim_payment_type` | one observed primary payment type | 6 | incl. `not_defined`, `no_payment` |
+| `dim_order_status` | one observed order status | 8 | lifecycle semantics, no hardcoded strings |
+
+`dbt build`: **111/111 nodes green** — 26 models and 85 tests (74 schema tests + 5 custom SQL
+tests + 6 source tests), in ~20 s. `dbt docs generate` writes the catalogue; the gold data
+dictionary is generated from it into `docs/data_dictionary.md` (151 columns, 46 with business
+descriptions) and the lineage graph into `docs/lineage.md`.
+
+### 3B.2 Row-count reconciliation (every row accounted for)
+
+| layer | relation | rows | expected | delta | why |
+|---|---|---:|---:|---:|---|
+| bronze | order_reviews | 99,224 | 99,224 | 0 | immutable landing zone |
+| silver | `int_reviews_deduplicated` | 98,673 | 98,673 | −551 | 547 orders had >1 survey |
+| silver | `int_orders_enriched` | 99,441 | 99,441 | 0 | left joins only |
+| silver | `silver_order_items` | 112,650 | 112,650 | 0 | left joins only |
+| silver | `silver_customers` | 96,096 | — | — | 99,441 order ids → 96,096 people |
+| gold | `fact_orders` | 99,441 | 99,441 | 0 | no order dropped, incl. canceled |
+| gold | `fact_order_items` | 112,650 | 112,650 | 0 | no line dropped |
+| gold | `dim_*` | 27 / 3,095 / 32,951 / 1,461 | same | 0 | exact |
+
+**GMV is conserved at every layer to the cent:** bronze `13,591,643.70` → silver
+`13,591,643.70` → `fact_order_items` `13,591,643.70` → `fact_orders` rollup `13,591,643.70` BRL.
+The reconciliation gate (`src/reconcile.py`, 25 checks) fails CI on any unexplained gap — it caught
+a real arithmetic bug in its own first version (547 orders vs 551 surplus rows).
+
+### 3B.3 What the gold layer says about the business (first read)
+
+Computed from `fact_orders` / `fact_order_items` / `dim_customer` — the same numbers the Phase-3 KPI
+layer will serve, so they are verified here once:
+
+| metric | value | how it is defined |
+|---|---:|---|
+| AOV (orders with items) | BRL 137.75 | `sum(item_value) / count(orders with item_count > 0)` |
+| median freight per line | BRL 16.26 (mean 19.99) | right-skewed: use median in operations |
+| repeat-purchase rate | 3.12 % of customers | people with >1 order / all people |
+| on-time delivery | 91.89 % | delivered and not after the estimated date |
+| mean review score | 4.086 / 5 | deduplicated, one survey per order |
+| share of customers in SP | 41.9 % | 40,296 of 96,096 people |
+| top-10 seller share of GMV | 13.15 % | sum of the 10 highest seller GMs / total |
+| cancellation rate | 0.63 % | `order_status = canceled` |
+| complete months available | 24 | 2016-09 .. 2018-08 (tail flagged) |
+
+### 3B.4 Governance enforced by tests, not prose
+
+* `assert_pii_not_leaked` — reads `information_schema.columns`; a new model that exposes a zip
+  prefix or customer city fails CI even if no row-level assertion would catch it.
+* `assert_grain_documented` — every gold table must state its grain in the DuckDB comment (which is
+  also what `dbt docs` and the dictionary display).
+* `assert_item_value_reconciles`, `assert_no_double_counting_by_order`, `assert_business_rules` —
+  13 rule families: negative money, delivery before purchase, estimate before purchase, review
+  score range, late-flag consistency, orphan keys on every FK, delivered+canceled, etc.
+* `test_dbt_tests_fail_loudly_on_a_broken_model` — deliberately breaks `dim_geography` and asserts
+  the build goes red: the gate is proven able to fail.
+
+### 3B.5 Incrementality — what is actually incremental
+
+Facts are `incremental` with `delete+insert` on their natural keys and a **purchase-date watermark
+with a 3-day lookback** (Olist has no `updated_at`; inventing one would be fake — DECISIONS 0024).
+Verified behaviour: after a build, the incremental branch re-processes **2 orders** inside the
+window, not 99,441, and two consecutive `dbt build` runs leave row counts unchanged
+(`test_running_dbt_twice_does_not_duplicate_rows`, plus a `--full-refresh` reproduction test).
+
+### 3C. Phase 3 results — the KPI layer and the BI product
+
+**The metric layer is a file, not code.** `metrics/kpi_definitions.yaml` (store `v2`) defines
+**33 KPIs**; each carries `id`, `version`, `unit`, `format`, `grain`, `source`, `supports`,
+`definition`, `caveats` and one read-only `sql` template. `src/kpi.py` loads and validates it (unique
+ids, known formats and placeholders, no write keyword, no relation outside `main_gold`), then runs a
+KPI against the gold star schema and returns a `KpiResult` that carries the SQL, the bound
+parameters, the latency and **the filters it had to drop**.
+
+| layer | what it is | where |
+|---|---|---|
+| definitions | 33 versioned KPIs, one file, one source of truth | `metrics/kpi_definitions.yaml` |
+| runtime | validate → build filters → execute → trace | `src/kpi.py` |
+| surface | 4 Streamlit pages, no aggregation SQL | `app/streamlit_app.py`, `app/pages/` |
+| guarantee | 49 tests: structure, safety, execution, reconciliation, filters, rendering | `tests/test_kpis.py` |
+
+**Headline numbers** (default window 2016-09-01 → 2018-08-31, complete months only — every figure
+below comes from one KPI in the store):
+
+| KPI | value | KPI | value |
+|---|---|---|---|
+| GMV | R$ 13,591,498.70 | Orders | 99,420 |
+| AOV (mean / median) | R$ 137.75 / R$ 86.90 | Freight | R$ 2,251,888.08 (16.57% of GMV) |
+| On-time delivery | 91.89% (96,470 delivered, 7,826 late) | Average review score | 4.09 (98,653 reviews) |
+| Repeat purchase rate | 3.12% (2,997 of 96,096) | NPS proxy | +62.40% |
+| Top-10 seller share | 13.15% of 3,095 sellers | Cancellation rate | 0.61% |
+| Median / p90 / p99 delivery | 10.2 / 23.1 / 46.1 days | Late carrier hand-offs | 10,423 lines |
+
+Windows are half-open (`purchase_ts >= date_from AND purchase_ts < date_to`), and the default
+`date_to` is the day *after* the last complete month. So the window ends on 2018-08-30 and 21
+orders booked on 2018-08-31 belong to the truncated tail — hence 99,420 in the KPI window
+against 99,441 in full history. The landing page shows the full-history count; both are correct
+and the convention is asserted by `test_window_boundary_is_the_first_day_after_the_last_complete_month`.
+
+**The four pages, and the review each one serves.**
+
+1. **Executive** — the monthly business review: eight headline cards with a delta against the
+   previous equal-length window (computed by re-running the *same* KPI over a shifted window, so the
+   comparison cannot drift), GMV / on-time / review trends, freight and cancellation health, payment
+   mix, GMV by state, and business-voice callouts.
+2. **Operations** — the fulfilment review: promise vs actual (a 31.3% miss rate on promises under 7
+   days against 6.9% at 7–13 days), late share by state (AL 23.9% worst, SP 5.7% best), the seller
+   quality tail (54 of 796 reviewed sellers run above twice the network lateness, carrying
+   R$ 488,512 of GMV), the order lifecycle, payment rails, and what lateness costs in stars — a
+   **1.73-point** drop from 4.29 on-time to 2.57 late.
+3. **Customer 360** — the buyer base: region split, RFM segments (champions 15,304 customers worth
+   R$ 4,148,896; 19,220 valuable customers already at risk), a cohort retention heatmap, and the
+   bimodal review distribution that explains the 3.12% repeat rate.
+4. **KPI catalogue** — the definition review: every KPI with version, grain, source, supported
+   filters, caveats and a fingerprint, plus a live health sweep that must report **33/33** in about
+   1.3 s.
+
+**Filter honesty (DECISIONS 0025).** A KPI declares which dimensions it supports; an unsupported
+filter is *dropped and reported* in the SQL-trace expander rather than applied at the wrong grain.
+Region filters on order-grain KPIs resolve through a semi-join on `dim_customer` (the facts stay
+narrow), and region shares are asserted to partition the unfiltered GMV exactly. A handful of source
+lines carry a `customer_state` that differs from their order's, so line-grain region views differ from
+order-grain by ≤0.07% — bounded by a test.
+
+**Traceability is a feature of the UI, not a promise.** Every KPI on every page opens a *SQL trace*
+expander showing its id, version, bound parameters, the exact SQL, the grain and the caveats. On the
+catalogue page the same expander is open by default.
+
+**Acceptance evidence:** `reports/acceptance/phase3/` — the KPI sweep log (33/33), the `AppTest`
+transcript for all four pages, and the pytest/ruff output. Tests: **121 passed**; ruff clean.
+
 ## 4. Run it
 
 ```bash
@@ -173,8 +319,23 @@ MERIDIAN_RAW_SOURCE=manual .venv/bin/python -m src.run_pipeline ingest
 # 2) the Phase-1 gate: ingest -> contracts -> reconciliation -> EDA
 .venv/bin/python -m src.run_pipeline bronze
 
-# 3) inspect
+# 3) the ELT: silver + gold via dbt (models + all tests), then reconcile every layer
+.venv/bin/python -m src.run_pipeline dbt
+#    or drive dbt directly (the project resolves the DB relative to dbt_project/):
+cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir . && cd ..
+.venv/bin/python -m src.run_pipeline docs       # data dictionary + lineage graph
+
+# 4) the BI layer (Phase 3): four Streamlit pages over the gold star schema
+.venv/bin/streamlit run app/streamlit_app.py
+#    pages: Executive · Operations · Customer 360 · KPI catalogue
+#    the app opens DuckDB read-only; it cannot write to the lake
+.venv/bin/python -c "from src import kpi; print(len(kpi.definitions()), 'KPIs in the store')"
+.venv/bin/python -m pytest tests/test_kpis.py -q     # 49 KPI/BI acceptance tests
+
+# 5) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest
+cat reports/reconciliation.md                    # bronze -> silver -> gold, row by row
+cat docs/data_dictionary.md                      # every gold column, its grain and consumers
 cat reports/reconciliation.md                    # bronze vs source, check matrix
 open reports/eda_report.md                       # profiles, joins, findings, figures
 ```
@@ -188,6 +349,10 @@ CLI reference:
 | `reconcile` | bronze vs source row counts + check matrix | `reports/reconciliation.md`/`.json` |
 | `eda` | profiles, join integrity, economics, delivery, reviews, figures | `reports/eda_report.md`/`.json`, `reports/figures/` |
 | `bronze` | the gate: `ingest` → `validate` → `reconcile` → `eda` | all of the above |
+| `dbt` | `dbt build` (silver + gold: models, schema tests, business tests) then layer reconciliation | silver/gold schemas, `reports/reconciliation.md` |
+| `reconcile-layers` | bronze → silver → gold row + value reconciliation only | `reports/reconciliation.md`/`.json` |
+| `docs` | gold data dictionary + generated dbt lineage graph | `docs/data_dictionary.md`, `docs/lineage.md` |
+| `kpis` | execute every KPI in `metrics/kpi_definitions.yaml` against gold; non-zero exit if any fails | `reports/kpi_sweep.md` |
 | `status` | recent runs + manifest | stdout |
 
 Flags: `--force-refresh` (re-download), `--force` (re-land unchanged bytes),
@@ -203,13 +368,16 @@ meridian/
 ├── ingest/            load_raw.py (acquire → hash → contract → land), checksums.py
 ├── src/               config.py, db.py (DuckDB + Supabase ledger), contracts.py,
 │                      quality.py (bronze QA + reconciliation), eda.py, run_pipeline.py (CLI)
-├── lakehouse/         created at runtime: bronze/
-├── dbt_project/       Phase 2 — models/silver, models/gold, tests, macros
-├── metrics/           Phase 3 — kpi_definitions.yaml
+├── lakehouse/         created at runtime: bronze/ (+ DuckDB database)
+├── dbt_project/       dbt project: models/silver (staging, int_*, silver_*),
+│                      models/gold (star schema), tests/ (5 custom SQL tests),
+│                      macros/, schema.yml (descriptions + tests), profiles.yml
+├── metrics/           kpi_definitions.yaml — 33 versioned KPIs (store v2)
 ├── ml/                Phase 4 — features, train_*, evaluate, bias_audit, drift, retrain
 ├── genai/             Phase 5 — nl2sql, guardrails, agent, eval harness
-├── app/               Phases 3/5 — Streamlit app + pages
-├── tests/             53 tests: contracts, idempotency, corruption, CLI, lakehouse
+├── app/               Streamlit: ui.py (shared), 4 pages (Phase 3) + Ask Meridian (Phase 5)
+├── tests/             120 tests: contracts, idempotency, dbt, star schema, KPI layer, BI pages
+├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql (pipeline_runs, sql_queries, model_scores, feedback)
 └── .github/workflows/ ci.yml (ruff + pytest), pipeline.yml, retrain.yml
@@ -234,6 +402,20 @@ Full ADRs with alternatives and consequences: **[`DECISIONS.md`](DECISIONS.md)**
 * **Offline-first metadata.** DuckDB ledger is authoritative; Supabase is a best-effort mirror (0007).
 * **dbt-duckdb pinned to 1.7 LTS** because 1.8+ needs a GitHub-release wheel download that fails in
   locked-down CI (0017).
+* **Two facts, two documented grains.** Line revenue only from `fact_order_items`; order measures
+  only from `fact_orders`; a reconciliation test proves the rollup equals the line sum (0011).
+* **PII stops at bronze.** The zip prefix lives in exactly four relations, and a catalogue test
+  fails CI if a new model leaks it (0009).
+* **The dataset is truncated, so the calendar says so.** `dim_date.is_complete_month` flags the
+  unusable months instead of leaving each chart to remember (0018).
+* **Anomalies are flagged, not deleted** — 166 carrier-before-purchase rows stay, with a flag and a
+  bounded test (0020).
+* **Nothing incremental without a watermark that exists.** Olist has no `updated_at`, so the facts
+  watermark on purchase date with a 3-day lookback and say so (0024).
+* **Serial dbt.** 4 threads intermittently crashed the DuckDB adapter; serial is 15 s slower and
+  never flaky (0023).
+* **Every gate is proven able to fail** — a test deliberately breaks a model and asserts CI red
+  (0022).
 
 ---
 
@@ -248,6 +430,10 @@ Full ADRs with alternatives and consequences: **[`DECISIONS.md`](DECISIONS.md)**
 | **Duplicate run (cron + retry)** | content hash makes the second run a no-op; `pipeline_runs` records both | nothing |
 | **Metadata store down (Supabase)** | mirror logs a warning and returns | local DuckDB ledger still has every run |
 | **Concurrent runs** | DuckDB is single-writer; second run fails to open the DB | CI serialises per branch (`concurrency:`), retry after the first |
+| **Late-arriving correction older than the lookback** | incremental fact does not see it (watermark is purchase date, 3-day window) | `dbt build --full-refresh --select fact_orders` (or widen `incremental_lookback_days`) |
+| **A gold test fails in prod** | `dbt build` stops; downstream models are skipped, not built on bad data | read the test name (it encodes the rule), fix silver, re-run; `reports/reconciliation.md` shows the layer |
+| **Another process holds the DuckDB lock** | dbt exits with `Conflicting lock is held` | stop the app / other writer; DuckDB is one-writer-many-readers by design |
+| **PII regression in a new model** | `assert_pii_not_leaked` fails in CI before merge | remove the column or add it to the documented allow-list with a reviewed reason |
 
 Backfill and dead-letter policy belong to Phase 2/6, when silver/gold incremental models exist
 (`--full-refresh` vs. watermark) — they are scoped in DECISIONS 0006.
@@ -285,7 +471,7 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 | phase | scope | status |
 |---|---|---|
 | **1** | ingestion, bronze, contracts, idempotency, pipeline_runs, QA/reconciliation, EDA | **done** |
-| 2 | dbt silver/gold: cleaning, dedupe, PII masking, star schema, tests, docs, reconciliation bronze→gold | next |
+| **2** | dbt silver/gold: cleaning, dedupe, PII masking, star schema, 85 tests, docs, exact reconciliation | **done** |
 | 3 | KPI layer (`kpi_definitions.yaml`) + 3 Streamlit dashboards with storytelling callouts, filters, CSV export | planned |
 | 4 | ML: delay classifier + churn propensity from gold features, MLflow registry, model cards, bias audit, Evidently drift | planned |
 | 5 | Ask Meridian (NL→SQL with guardrails + Supabase logging + 30-question eval), governance page, `docs/cloud_mapping.md` | planned |

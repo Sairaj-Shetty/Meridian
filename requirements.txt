@@ -28,3 +28,12 @@ dbt-duckdb==1.7.3
 python-dotenv==1.0.1
 PyYAML==6.0.2
 matplotlib==3.9.2
+
+# --- BI layer (Phase 3) ------------------------------------------------------------------
+# The Streamlit pages hold no aggregation SQL: they render results from metrics/*.yaml through
+# src/kpi.py, and Plotly draws every chart. Pinned to the versions the acceptance run used.
+streamlit==1.40.2
+plotly==5.24.1
+
+# NOTE: no kagglehub pin here — it is installed only in the CI e2e job (see .github/workflows/
+# ci.yml) because it is useless without Kaggle credentials and would slow every local install.

@@ -1,0 +1,265 @@
+version: 2
+
+# ---------------------------------------------------------------------------------------------
+# Gold layer documentation + tests.
+#
+# Every relation below declares its GRAIN in the description; the columns section is the data
+# dictionary consumed by the governance page (Phase 5) and rendered into `dbt docs`.
+# ---------------------------------------------------------------------------------------------
+
+models:
+  - name: dim_date
+    description: >
+      **Grain: one row per calendar day** (2016-01-01 .. 2019-12-31, 1,461 rows).
+      Conformed calendar for every fact. `is_complete_month` is the honest-reporting switch:
+      false for 2016-08 and earlier (no data) and for 2018-09 onwards (truncated source tail).
+    columns:
+      - name: date_key
+        description: Integer YYYYMMDD surrogate key; the join key used by all facts.
+        tests: [not_null, unique]
+      - name: date_day
+        description: The calendar date.
+        tests: [not_null]
+      - name: year_month
+        description: "`YYYY-MM` label for month-level rollups."
+        tests: [not_null]
+      - name: is_complete_month
+        description: True only for months fully covered by the dataset (2016-09 .. 2018-08).
+        tests:
+          - not_null
+          - accepted_values:
+              values: [true, false]
+      - name: month_index
+        description: Dense month counter from the spine start; immune to calendar gaps.
+        tests: [not_null]
+
+  - name: dim_geography
+    description: >
+      **Grain: one row per Brazilian state (UF), 27 rows.** PII-safe rollup: the zip prefix is
+      aggregated away, coordinates are population-weighted centroids of the state's prefixes.
+    columns:
+      - name: state_code
+        description: Two-letter UF code (source `customer_state` / `seller_state`).
+        tests:
+          - not_null
+          - unique
+          - accepted_values:
+              values:
+                ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA",
+                 "PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"]
+      - name: region
+        description: Brazilian macro-region (North, Northeast, Center-West, Southeast, South).
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["North", "Northeast", "Center-West", "Southeast", "South"]
+      - name: market_band
+        description: Customer-volume band A-large .. D-emerging, used to group states in BI.
+        tests:
+          - accepted_values:
+              values: ["A - large", "B - medium", "C - small", "D - emerging"]
+
+  - name: dim_customer
+    description: >
+      **Grain: one row per resolved person (`customer_unique_id`), 96,096 rows.**
+      MDM-lite identity resolution (DECISIONS 0010): the per-order `customer_id` collapses to
+      the person; `customer_key` is a deterministic md5 surrogate so rebuilds never renumber.
+      Geography is masked to state/region (DECISIONS 0009).
+    columns:
+      - name: customer_key
+        description: Deterministic 16-char surrogate key (md5 prefix of customer_unique_id).
+        tests: [not_null, unique]
+      - name: customer_unique_id
+        description: The natural key from the source; stable per person.
+        tests: [not_null, unique]
+      - name: state
+        description: UF of the most recently observed address for this person.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_geography')
+              field: state_code
+      - name: lifetime_orders
+        description: Count of distinct orders attributed to the person.
+        tests: [not_null]
+      - name: is_repeat_customer
+        description: True when lifetime_orders > 1.
+        tests: [not_null, accepted_values: {values: [true, false]}]
+
+  - name: dim_seller
+    description: >
+      **Grain: one row per seller, 3,095 rows.** Business address keeps the city (sellers are
+      companies); the zip prefix is dropped.
+    columns:
+      - name: seller_key
+        description: Deterministic md5 surrogate key over seller_id.
+        tests: [not_null, unique]
+      - name: seller_id
+        description: Natural key from the source.
+        tests: [not_null, unique]
+      - name: state
+        description: Seller UF.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_geography')
+              field: state_code
+      - name: lifetime_item_value
+        description: Sum of item price over the seller's lines (all history).
+        tests: [not_null]
+
+  - name: dim_product
+    description: >
+      **Grain: one row per product, 32,951 rows.** Category is exposed three ways so the 610
+      uncategorised products stay visible rather than silently dropped: `category_en` (display),
+      `category_pt` (source truth), `is_uncategorised` (flag).
+    columns:
+      - name: product_key
+        description: Deterministic md5 surrogate key over product_id.
+        tests: [not_null, unique]
+      - name: product_id
+        description: Natural key from the source.
+        tests: [not_null, unique]
+      - name: is_uncategorised
+        description: True for the 610 products whose source category is missing.
+        tests: [not_null, accepted_values: {values: [true, false]}]
+      - name: weight_band
+        description: Freight analysis band; 'unknown' is an explicit band for the 2 weightless products.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["0-500g", "500g-1kg", "1-5kg", "5-20kg", "20kg+", "unknown"]
+
+  - name: dim_payment_type
+    description: >
+      **Grain: one row per observed primary payment type (6 rows).** Conformed dimension for the
+      payment-mix KPI; `not_defined` and `no_payment` are modelled explicitly.
+    columns:
+      - name: payment_type_key
+        description: Deterministic md5 surrogate key.
+        tests: [not_null, unique]
+      - name: payment_type
+        description: Source payment type (dominant by value per order).
+        tests: [not_null, unique]
+
+  - name: dim_order_status
+    description: >
+      **Grain: one row per observed order status (8 rows).** Adds lifecycle semantics
+      (`is_terminal`, `is_pre_delivery`) so dashboards do not hardcode status strings.
+    columns:
+      - name: order_status
+        description: Status value from the source.
+        tests: [not_null, unique]
+
+  - name: fact_orders
+    description: >
+      **Grain: one row per order (`order_id`) — 99,441 rows.** Order-level measures only:
+      item/freight/payment values rolled up upstream, delivery durations, review score and the
+      late flag. Summing this table never double-counts lines (see fact_order_items).
+      Incremental with delete+insert on `order_id`, watermark = purchase date
+      minus `incremental_lookback_days`.
+    columns:
+      - name: order_id
+        description: Degenerate dimension / natural key; unique at this grain.
+        tests: [not_null, unique]
+      - name: purchase_date_key
+        description: FK to dim_date (purchase date).
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: customer_id
+        description: Per-order customer id (source). Person-level analytics use dim_customer.
+        tests: [not_null]
+      - name: order_status
+        description: FK to dim_order_status.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_order_status')
+              field: order_status
+      - name: primary_payment_type
+        description: FK to dim_payment_type (dominant by value).
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_payment_type')
+              field: payment_type
+      - name: item_count
+        description: Number of order lines (0 for the 775 orders with no items).
+        tests: [not_null]
+      - name: item_value
+        description: Sum of line prices (BRL). GMV measure.
+        tests: [not_null]
+      - name: freight_value
+        description: Sum of freight on the order's lines (BRL).
+        tests: [not_null]
+      - name: payment_value
+        description: Sum of payment rows (BRL); null when the order has no payment (1 order).
+      - name: review_score
+        description: Deduplicated review score 1..5, null when unreviewed (768 orders).
+        tests:
+          - accepted_values:
+              values: [1, 2, 3, 4, 5]
+      - name: is_delivered
+        description: order_status = 'delivered' AND a delivery timestamp exists.
+        tests: [not_null, accepted_values: {values: [true, false]}]
+      - name: is_late
+        description: Delivery after the estimated date; null when not delivered.
+        tests: [accepted_values: {values: [true, false]}]
+      - name: delivery_days
+        description: Purchase -> customer delivery, in days (null unless delivered).
+
+  - name: fact_order_items
+    description: >
+      **Grain: one row per order line (`order_id`, `order_item_id`) — 112,650 rows.** The only
+      relation where line-level revenue may be summed. Carries product/seller/customer keys and
+      the attributes needed to slice without extra joins. Incremental delete+insert on the
+      composite key with the same purchase-date watermark as fact_orders.
+    columns:
+      - name: order_id
+        description: FK to fact_orders (an order may have 1..21 lines).
+        tests:
+          - not_null
+          - relationships:
+              to: ref('fact_orders')
+              field: order_id
+      - name: order_item_id
+        description: Line number within the order (1..21).
+        tests: [not_null]
+      - name: product_key
+        description: FK to dim_product.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_product')
+              field: product_key
+      - name: seller_key
+        description: FK to dim_seller.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_seller')
+              field: seller_key
+      - name: customer_key
+        description: FK to dim_customer (resolved person).
+        tests:
+          - relationships:
+              to: ref('dim_customer')
+              field: customer_key
+      - name: purchase_date_key
+        description: FK to dim_date (order purchase date).
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: price
+        description: Item price in BRL (20 % of GMV sits in the top decile — use median too).
+        tests: [not_null]
+      - name: freight_value
+        description: Freight charged for the line in BRL (>= 0; 0 = free shipping).
+        tests: [not_null]
+      - name: weight_band
+        description: Product weight band at the time of sale (denormalised for slicing).

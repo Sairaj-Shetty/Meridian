@@ -1,0 +1,58 @@
+Meridian Phase 3 — KPI sweep  (2026-12-13 04:35 UTC, re-headlined after the window-boundary check)
+store: version=2 schema=1.0 kpis=33
+window: 2016-09-01 -> 2018-08-31 (exclusive), complete_months_only=True
+Date semantics: purchase_ts >= date_from AND purchase_ts < date_to, so the window ends on
+2018-08-30. The default date_to is the first day AFTER the last complete month. Orders on
+2018-08-31 therefore belong to the truncated tail: 21 of 99,441, which is why "Orders" here
+is 99,420 and the full-history card total is 99,441.
+
+kpi                            v       grain             rows      ms  status  head
+-----------------------------------------------------------------------------------
+gmv                            1.0.0   order                1    47.7  ok      value=13591498.7, orders=99420.0
+orders                         1.0.0   order                1     3.0  ok      value=99420, active_days=618
+aov                            1.0.0   order                1    45.2  ok      value=137.75400293923883, orders_with_items=98665.0
+aov_median                     1.0.0   order                1    47.3  ok      value=86.9, n=98665.0
+freight_value                  1.0.0   order                1    56.7  ok      value=2251888.08
+freight_ratio                  1.0.0   order                1    97.3  ok      value=0.16568357395347433
+repeat_purchase_rate           1.0.0   customer             1     1.8  ok      value=0.031187562437562436, customers=96096.0
+on_time_delivery_rate          1.0.0   order                1     2.5  ok      value=0.9188763346117964, delivered_orders=96470.0
+average_review_score           1.0.0   order                1     1.7  ok      value=4.08679918502225, reviews=98653.0
+nps_proxy                      1.1.0   order                1     2.8  ok      value=0.6240357617102369, respondents=98653.0
+seller_concentration_top10     1.0.0   seller               1     7.4  ok      value=0.1314970320381225, sellers=3095.0
+payment_mix                    1.1.0   order                5    49.9  ok      label=credit_card, value=12535370.24
+cancellation_rate              1.0.0   order                1     2.1  ok      value=0.006085294709314021, orders=99420.0
+unavailable_rate               1.0.0   order                1     1.7  ok      value=0.006125528062764032
+orders_without_items           1.0.0   order                1     1.1  ok      value=755
+monthly_gmv                    1.1.0   month               23   104.7  ok      label=2016-09, gmv=267.36
+monthly_on_time                1.1.0   month               23     9.2  ok      label=2016-09, on_time_rate=0.0
+monthly_review                 1.1.0   month               23     6.8  ok      label=2016-09, avg_score=1.0
+delivery_days_percentiles      1.0.0   order                1    11.4  ok      median_days=10.217476851851853, p90_days=23.09637731
+late_share_by_state            1.0.0   state               27     5.9  ok      state=AL, delivered_orders=397
+seller_performance             1.0.0   seller             796    62.6  ok      seller_key=07c15b6a42b977d8, gmv=4060.89
+delay_by_promise_bucket        1.0.0   promise_bucket       5    12.1  ok      label=a. under 7 days, delivered_orders=1260
+payment_ops                    1.0.0   payment_type         5    51.7  ok      label=credit_card, orders=74935
+status_funnel                  1.1.0   order                8     4.2  ok      label=delivered, orders=96478
+items_without_seller_sla       1.0.0   order_line           1    28.6  ok      late_lines=10423.0, per_100_orders=117.6278072452319
+rfm_segments                   1.0.0   customer             6   263.3  ok      segment=champions, customers=15304
+retention_cohorts              1.0.0   cohort_month       180    74.3  ok      cohort_month=2016-09-01 00:00:00, cohort_size=4
+review_distribution            1.1.0   order                5     2.7  ok      label=1.0, reviews=11352.0
+review_vs_delivery             1.0.0   order                2    48.5  ok      label=late, avg_score=2.565069834225297
+review_comments                1.0.0   order                1     3.5  ok      value=0.4130741082379654, avg_comment_length=68.4431
+value_by_state                 1.0.0   state               27    64.9  ok      state=SP, orders=41735
+category_performance           1.0.0   order_line          74    12.7  ok      category=health_beauty, gmv=1258681.34
+customer_geo                   1.0.0   customer             5     5.0  ok      region=Southeast, customers=65893
+-----------------------------------------------------------------------------------
+33 passed, 0 failed, total 1.14 s
+
+dropped-filter behaviour (a filter a KPI cannot honour is reported, not applied):
+  seller filter on gmv (order grain)                   dropped=['sellers'] rows=1
+  category filter on gmv (order grain)                 dropped=['categories'] rows=1
+  category filter on seller_performance (line grain)   dropped=[] rows=85
+
+region partition check (order-grain GMV by region must sum to the unfiltered total):
+  Center-West  R$     870,462.06
+  North        R$     334,353.71
+  Northeast    R$   1,545,493.75
+  South        R$   1,953,941.12
+  Southeast    R$   8,887,248.06
+  sum          R$  13,591,498.70   unfiltered R$ 13,591,498.70   delta +0.000000

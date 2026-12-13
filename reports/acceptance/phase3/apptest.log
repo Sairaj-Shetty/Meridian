@@ -1,0 +1,82 @@
+2026-12-13 04:35:10.308 WARNING streamlit.runtime.scriptrunner_utils.script_run_context: Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 04:35:10.790 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 04:35:12.786 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 04:35:13.529 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+2026-12-13 04:35:14.223 Thread 'MainThread': missing ScriptRunContext! This warning can be ignored when running in bare mode.
+Meridian Phase 3 — Streamlit AppTest  (2026-12-13 04:35 UTC)
+streamlit AppTest renders each page in a script runner with the real DuckDB lakehouse (read-only).
+
+=== streamlit_app.py
+    title      : ['Meridian']
+    exceptions : 0  errors: 0
+    metrics    : 4
+      Orders                                 99,441
+      Order lines                            112,650
+      Customers                              96,096
+      Sellers                                3,095
+    charts     : 0   tables: 0   downloads: 0   expanders: 0   markdown blocks: 5
+
+=== pages/1_Executive.py
+    title      : ['Executive review']
+    exceptions : 0  errors: 0
+    metrics    : 12
+      GMV                                    R$ 13,591,499
+      Orders                                 99,420
+      Average order value                    R$ 137.75
+      Median order value                     R$ 86.90
+      On-time delivery                       91.89%
+      Average review score                   4.09
+      Repeat purchase rate                   3.12%
+      Top-10 seller share of GMV             13.15%
+      Freight revenue                        R$ 2,251,888
+      Freight as % of GMV                    16.57%
+      Cancellation rate                      0.61%
+      NPS proxy                              +62.40%
+    charts     : 5   tables: 0   downloads: 5   expanders: 1   markdown blocks: 13
+
+=== pages/2_Operations.py
+    title      : ['Operations']
+    exceptions : 0  errors: 0
+    metrics    : 14
+      On-time delivery                       91.89%
+      Cancellation rate                      0.61%
+      Unavailable rate                       0.61%
+      Orders with no line items              755
+      Median delivery                        10.2 days
+      p90 delivery                           23.1 days
+      p99 delivery                           46.1 days
+      Late carrier hand-offs                 10,423
+      Sellers reviewed                       796
+      Above 2× network lateness              54
+      GMV from flagged sellers               R$ 488,512
+      Late orders score                      2.57/5
+      On-time orders score                   4.29/5
+      Satisfaction gap                       1.73 pts
+    charts     : 4   tables: 0   downloads: 6   expanders: 1   markdown blocks: 12
+
+=== pages/3_Customer_360.py
+    title      : ['Customer 360']
+    exceptions : 0  errors: 0
+    metrics    : 4
+      Repeat purchase rate                   3.12%
+      Customers (dimension)                  96,096
+      Segmented customers                    96,096
+      NPS proxy                              +62.40%
+    charts     : 5   tables: 0   downloads: 4   expanders: 1   markdown blocks: 7
+
+=== pages/4_KPI_Catalogue.py
+    title      : ['KPI catalogue']
+    exceptions : 0  errors: 0
+    metrics    : 8
+      KPIs defined                           33
+      Distinct grains                        9
+      Documented caveats                     15
+      Filter dimensions                      4
+      Version                                v1.0.0
+      Grain                                  order
+      Source                                 fact_orders
+      Result                                 ok
+    charts     : 0   tables: 0   downloads: 2   expanders: 2   markdown blocks: 13
+    health sweep: passed=33 / 33 slowest=248 ms total=1.08 s
+
+pages rendered: 5 · failures: 0

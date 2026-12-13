@@ -1,0 +1,817 @@
+# =============================================================================================
+# Meridian KPI store — the SINGLE SOURCE OF TRUTH for every number shown in the app.
+#
+# Rules (enforced by tests/test_kpis.py, not by convention):
+#   1. A KPI is *only* defined here. The Streamlit pages contain no aggregation SQL; they call
+#      `kpi.run(kpi_id, filters)` and render whatever comes back.
+#   2. Every KPI names its `source` (a gold relation) so a reviewer can trace it in one hop, and
+#      declares `grain` because summing the wrong grain is the classic retail-analytics bug.
+#   3. Every KPI carries `caveats` when the data cannot support a naive reading (truncated months,
+#      missing reviews, a KPI that is not profit despite its name).
+#   4. `version` is semantic: bump it whenever the SQL changes so a dashboard screenshot can be
+#      traced to the definition that produced it. Phase-3 amendments to store v2 are recorded in
+#      DECISIONS.md (ADR-0025).
+#   5. Templates use only these placeholders: {date_from}, {date_to}, {states}, {categories},
+#      {regions}, {complete_months_only}. The loader removes unreferenced filter clauses.
+# =============================================================================================
+version: 2
+schema_version: "1.0"
+
+defaults:
+  date_from: "2016-09-01"       # first month with data (2016-09 is partial; flagged in dim_date)
+  date_to: "2018-08-31"         # last COMPLETE month; the source tail (2018-09/10) is truncated
+  complete_months_only: true    # KPI trend queries filter on dim_date.is_complete_month
+  date_column: purchase_ts      # facts expose purchase_ts; joins go through dim_date
+
+# ---------------------------------------------------------------------------------------------
+# Dimension columns used to build the optional WHERE clauses for each filter.
+# A KPI opts in per dimension via `supports`; the loader ignores filters a KPI cannot honour
+# (and the UI hides those controls) instead of silently producing a wrong number.
+# ---------------------------------------------------------------------------------------------
+filter_dimensions:
+  state:    {fact_column: customer_state,  source: fact}
+  region:   {fact_column: customer_region, source: fact}
+  category: {fact_column: category_en,     source: fact_order_items, requires_items: true}
+  seller:   {fact_column: seller_key,      source: fact_order_items, requires_items: true}
+
+dimension_values:
+  state: "SELECT DISTINCT customer_state AS value FROM fact_orders WHERE customer_state IS NOT NULL ORDER BY 1"
+  # fact_orders has no region column (facts stay narrow); the region list comes from the dimension.
+  region: "SELECT DISTINCT region AS value FROM dim_customer WHERE region IS NOT NULL ORDER BY 1"
+  category: >-
+    SELECT DISTINCT category_en AS value FROM fact_order_items
+    WHERE category_en IS NOT NULL ORDER BY 1
+  # The dashboard picker offers the categories that matter, in the order a merchant thinks of them.
+  category_by_gmv: >-
+    SELECT coalesce(category_en, 'unknown') AS value FROM fact_order_items
+    WHERE category_en IS NOT NULL GROUP BY 1 ORDER BY sum(line_total) DESC
+  seller: >-
+    SELECT seller_key || ' · ' || state AS value FROM dim_seller ORDER BY value
+
+kpis:
+  # ===========================================================================================
+  # EXECUTIVE
+  # ===========================================================================================
+  - id: gmv
+    name: GMV
+    version: "1.0.0"
+    unit: BRL
+    format: currency
+    grain: order            # sum over fact_orders; never over fact_order_items
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Gross merchandise value = sum of item prices across all orders purchased in the window.
+      Freight is reported separately and never folded into GMV, so the number cannot be inflated
+      by shipping charges.
+    caveats:
+      - Excludes freight by design; see `freight_value` for shipping revenue.
+      - The dataset is a static 2016-09..2018-10 snapshot; the window defaults to complete months only.
+    sql: >-
+      SELECT sum(f.item_value) AS value, count(*) AS orders, count(DISTINCT f.purchase_date_key) AS active_days
+      FROM fact_orders f
+      WHERE f.purchase_ts >= '{date_from}' AND f.purchase_ts < '{date_to}' {states} {regions}
+
+  - id: orders
+    name: Orders
+    version: "1.0.0"
+    unit: count
+    format: integer
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Count of distinct orders purchased in the window, including canceled/unavailable orders and
+      the 775 orders that have no line items — they are real orders and dropping them would
+      quietly improve every ratio.
+    sql: >-
+      SELECT count(*) AS value, count(DISTINCT purchase_date_key) AS active_days
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: aov
+    name: Average order value
+    version: "1.0.0"
+    unit: BRL
+    format: currency
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      AOV = GMV / orders that actually contain items. Orders without line items have zero value and
+      would drag the mean down; they are excluded from the denominator, and the count of excluded
+      orders is exposed as a separate KPI (`orders_without_items`).
+    caveats:
+      - The distribution is right-skewed (median 86.90 vs mean 137.75): quote the median alongside.
+    sql: >-
+      SELECT sum(item_value) / nullif(count(*) FILTER (WHERE item_count > 0), 0) AS value,
+             count(*) FILTER (WHERE item_count > 0) AS orders_with_items
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: aov_median
+    name: Median order value
+    version: "1.0.0"
+    unit: BRL
+    format: currency
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Median of order item value for orders with items. Reported next to AOV because the mean is
+      pulled up by a small number of large baskets (p95 = 399.90, max = 13,440).
+    sql: >-
+      SELECT median(item_value) AS value, count(*) AS n
+      FROM fact_orders
+      WHERE item_count > 0 AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: freight_value
+    name: Freight revenue
+    version: "1.0.0"
+    unit: BRL
+    format: currency
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Total freight charged to customers. Kept out of GMV; shown so the platform never presents
+      shipping as merchandise revenue.
+    sql: >-
+      SELECT sum(freight_value) AS value
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: freight_ratio
+    name: Freight as % of GMV
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Freight / GMV. A logistics-cost indicator: the share of what the customer pays that is
+      actually shipping. High values in remote states are the operational story of this dataset.
+    sql: >-
+      SELECT sum(freight_value) / nullif(sum(item_value), 0) AS value
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: repeat_purchase_rate
+    name: Repeat purchase rate
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: customer
+    source: dim_customer
+    supports: []
+    definition: >
+      Share of resolved people (customer_unique_id) with more than one order in the whole history.
+      The denominator is people, not orders: 96,096 people, 2,997 of whom bought twice or more.
+    caveats:
+      - Measured over all history, not the selected window. Olist is a 25-month snapshot, so this
+        is a lower bound on the true repeat rate — customers who would have returned after the
+        snapshot ends are invisible.
+    sql: >-
+      SELECT avg(CASE WHEN is_repeat_customer THEN 1.0 ELSE 0.0 END) AS value,
+             count(*) AS customers, count(*) FILTER (WHERE is_repeat_customer) AS repeat_customers
+      FROM dim_customer
+
+  - id: on_time_delivery_rate
+    name: On-time delivery
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Share of delivered orders that arrived on or before the estimated delivery date. Only
+      delivered orders with both timestamps are eligible (96,470 of 99,441); undelivered, canceled
+      and timestamp-less orders are excluded rather than counted as on time.
+    caveats:
+      - The promised date is Olist's own estimate, not a contractual SLA.
+    sql: >-
+      SELECT avg(CASE WHEN is_late THEN 0.0 ELSE 1.0 END) AS value,
+             count(*) AS delivered_orders, count(*) FILTER (WHERE is_late) AS late_orders
+      FROM fact_orders
+      WHERE is_late IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: average_review_score
+    name: Average review score
+    version: "1.0.0"
+    unit: score_1_5
+    format: decimal
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Mean of the deduplicated survey score (1..5), one review per order. 98,673 orders carry a
+      review; the 768 without one are excluded (a missing survey is not a bad survey).
+    sql: >-
+      SELECT avg(review_score) AS value, count(review_score) AS reviews
+      FROM fact_orders
+      WHERE review_score IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: nps_proxy
+    name: NPS proxy
+    version: "1.1.0"
+    unit: ratio_-1_1
+    format: percent_signed
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Promoters (4-5 stars) minus detractors (1-2 stars) as a percentage of respondents. This is a
+      PROXY, not NPS: the source has no 0-10 recommendation question, so the star scale is mapped
+      and the label says so.
+    caveats:
+      - Not comparable to a published NPS figure; use it for internal trend only.
+      - Score-only reviews dominate (58.7% carry no comment), which biases toward extreme scores.
+    sql: >-
+      SELECT (count(*) FILTER (WHERE review_score >= 4) - count(*) FILTER (WHERE review_score <= 2))
+             * 1.0 / nullif(count(review_score), 0) AS value,
+             count(review_score) AS respondents
+      FROM fact_orders
+      WHERE review_score IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: seller_concentration_top10
+    name: Top-10 seller share of GMV
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: seller
+    source: fact_order_items
+    supports: [category]
+    definition: >
+      GMV from the ten highest-grossing sellers divided by total GMV in the window. A marketplace
+      risk indicator: 13.15% means the platform is not dependent on a handful of sellers.
+    caveats:
+      - Computed on line-level GMV (fact_order_items), the only grain where seller revenue exists.
+    sql: >-
+      WITH seller_gmv AS (
+        SELECT seller_key, sum(price) AS gmv
+        FROM fact_order_items
+        WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {categories}
+        GROUP BY 1
+      ),
+      ranked AS (SELECT seller_key, gmv, row_number() OVER (ORDER BY gmv DESC) AS rn FROM seller_gmv)
+      SELECT sum(gmv) FILTER (WHERE rn <= 10) / nullif(sum(gmv), 0) AS value,
+             count(*) AS sellers
+      FROM ranked
+
+  - id: payment_mix
+    name: Payment type mix
+    version: "1.1.0"
+    unit: percent
+    format: percent
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Share of paid value by primary payment type (dominant type by value per order). Credit-card
+      instalments are the backbone of Brazilian e-commerce and drive both cash-flow timing and
+      chargeback exposure.
+    caveats:
+      - '`no_payment` appears for the single order without a payment row; `not_defined` is a source value.'
+    sql: >-
+      SELECT primary_payment_type AS label, sum(payment_value) AS value,
+             sum(payment_value) * 1.0 / nullif(sum(sum(payment_value)) OVER (), 0) AS share,
+             count(*) AS orders
+      FROM fact_orders
+      WHERE payment_value IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+      GROUP BY 1
+      ORDER BY value DESC
+
+  - id: cancellation_rate
+    name: Cancellation rate
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Orders with status `canceled` divided by all orders in the window. `unavailable` is a
+      separate failure mode and is exposed as `unavailable_rate`.
+    sql: >-
+      SELECT avg(CASE WHEN is_canceled THEN 1.0 ELSE 0.0 END) AS value, count(*) AS orders
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: unavailable_rate
+    name: Unavailable rate
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Orders the marketplace could not fulfil at all (status `unavailable`) / all orders. Distinct
+      from cancellation: the customer never received anything, usually because the seller could not
+      supply.
+    sql: >-
+      SELECT avg(CASE WHEN order_status = 'unavailable' THEN 1.0 ELSE 0.0 END) AS value
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: orders_without_items
+    name: Orders with no line items
+    version: "1.0.0"
+    unit: count
+    format: integer
+    grain: order
+    source: fact_orders
+    supports: []
+    definition: >
+      Orders present in `orders` but with no row in `order_items` (775 in the full history). They
+      are kept in every denominator; this KPI makes the size of that decision visible.
+    sql: >-
+      SELECT count(*) AS value
+      FROM fact_orders
+      WHERE item_count = 0 AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}'
+
+  # ===========================================================================================
+  # TRENDS (time series; always filtered to complete months)
+  # ===========================================================================================
+  - id: monthly_gmv
+    name: Monthly GMV and orders
+    version: "1.1.0"
+    unit: mixed
+    format: table
+    grain: month
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      GMV, order count and AOV per calendar month, restricted to months the dataset covers
+      completely (dim_date.is_complete_month). The truncated tail (2018-09/10) is excluded so a
+      trend can never be read as a collapse.
+    sql: >-
+      SELECT d.year_month AS label,
+             sum(f.item_value) AS gmv,
+             count(*) AS orders,
+             sum(f.item_value) / nullif(count(*) FILTER (WHERE f.item_count > 0), 0) AS aov,
+             sum(f.freight_value) AS freight
+      FROM fact_orders f
+      JOIN dim_date d ON d.date_key = f.purchase_date_key
+      WHERE f.purchase_ts >= '{date_from}' AND f.purchase_ts < '{date_to}'
+        {complete_months_only} {states} {regions}
+      GROUP BY 1
+      ORDER BY 1
+
+  - id: monthly_on_time
+    name: Monthly on-time delivery
+    version: "1.1.0"
+    unit: percent
+    format: percent
+    grain: month
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      On-time delivery share per month. Delivery is judged against the estimate made at purchase,
+      so months with longer promised windows can look better; read together with `promise_days`.
+    sql: >-
+      SELECT d.year_month AS label,
+             avg(CASE WHEN f.is_late THEN 0.0 ELSE 1.0 END) AS on_time_rate,
+             avg(f.promise_window_days) AS promise_days,
+             avg(f.delivery_days) AS actual_days,
+             count(*) AS delivered_orders
+      FROM fact_orders f
+      JOIN dim_date d ON d.date_key = f.purchase_date_key
+      WHERE f.is_late IS NOT NULL AND f.purchase_ts >= '{date_from}' AND f.purchase_ts < '{date_to}'
+        {complete_months_only} {states} {regions}
+      GROUP BY 1
+      ORDER BY 1
+
+  - id: monthly_review
+    name: Monthly review score
+    version: "1.1.0"
+    unit: score_1_5
+    format: decimal
+    grain: month
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Mean deduplicated review score per month and the share of 1-2 star reviews.
+    sql: >-
+      SELECT d.year_month AS label,
+             avg(f.review_score) AS avg_score,
+             avg(CASE WHEN f.review_score <= 2 THEN 1.0 ELSE 0.0 END) AS low_score_share,
+             count(f.review_score) AS reviews
+      FROM fact_orders f
+      JOIN dim_date d ON d.date_key = f.purchase_date_key
+      WHERE f.review_score IS NOT NULL AND f.purchase_ts >= '{date_from}' AND f.purchase_ts < '{date_to}'
+        {complete_months_only} {states} {regions}
+      GROUP BY 1
+      ORDER BY 1
+
+  # ===========================================================================================
+  # OPERATIONS
+  # ===========================================================================================
+  - id: delivery_days_percentiles
+    name: Delivery time percentiles
+    version: "1.0.0"
+    unit: days
+    format: decimal
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Median, p90 and p99 of purchase-to-delivery days for delivered orders, plus the same
+      percentiles of the promised window. Percentiles, not means: the tail is where the failures are.
+    sql: >-
+      SELECT quantile_cont(delivery_days, 0.5) AS median_days,
+             quantile_cont(delivery_days, 0.9) AS p90_days,
+             quantile_cont(delivery_days, 0.99) AS p99_days,
+             quantile_cont(promise_window_days, 0.5) AS median_promise_days,
+             max(delivery_days) AS worst_days,
+             count(*) AS delivered_orders
+      FROM fact_orders
+      WHERE is_delivered AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+
+  - id: late_share_by_state
+    name: Late deliveries by state
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: state
+    source: fact_orders
+    supports: []
+    definition: >
+      On-time failure share by customer state, with volume, average actual days and average promised
+      days. States are ranked by volume so a 100% failure rate on 3 orders cannot top the chart.
+    sql: >-
+      SELECT customer_state AS state,
+             count(*) AS delivered_orders,
+             avg(CASE WHEN is_late THEN 1.0 ELSE 0.0 END) AS late_share,
+             avg(delivery_days) AS avg_days,
+             avg(promise_window_days) AS avg_promise_days
+      FROM fact_orders
+      WHERE is_late IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}'
+      GROUP BY 1
+      HAVING count(*) >= 30
+      ORDER BY late_share DESC
+
+  - id: seller_performance
+    name: Seller delivery performance
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: seller
+    source: fact_order_items
+    supports: [category]
+    definition: >
+      Per seller: GMV, order count, late share and the seller's own shipping deadline adherence.
+      Only sellers with 20+ delivered orders in the window are ranked (HYAVING), because ranking
+      three-order sellers is noise.
+    caveats:
+      - Late share is attributed to every seller on an order with multiple sellers — a known
+        limitation of order-level delivery timestamps (there is only one delivery date per order).
+    sql: >-
+      WITH orders AS (
+        SELECT order_id, any_value(seller_key) AS seller_key, sum(price) AS gmv, count(*) AS lines
+        FROM fact_order_items
+        WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {categories}
+        GROUP BY order_id
+      ),
+      perf AS (
+        SELECT o.seller_key,
+               sum(o.gmv) AS gmv,
+               count(*) AS orders,
+               avg(CASE WHEN f.is_late THEN 1.0 ELSE 0.0 END) AS late_share,
+               avg(f.delivery_days) AS avg_days,
+               count(*) FILTER (WHERE f.is_late IS NOT NULL) AS delivered_orders
+        FROM orders o
+        JOIN fact_orders f USING (order_id)
+        WHERE f.purchase_ts >= '{date_from}' AND f.purchase_ts < '{date_to}'
+        GROUP BY 1
+      )
+      SELECT seller_key, gmv, orders, late_share, avg_days, delivered_orders
+      FROM perf
+      WHERE delivered_orders >= 20
+      ORDER BY late_share DESC
+
+  - id: delay_by_promise_bucket
+    name: Late share by promise window
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: promise_bucket
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Late share grouped by how many days Olist promised at purchase. Tests the operational
+      hypothesis that aggressive promises are broken more often.
+    sql: >-
+      SELECT CASE
+               WHEN promise_window_days < 7 THEN 'a. under 7 days'
+               WHEN promise_window_days < 14 THEN 'b. 7-13 days'
+               WHEN promise_window_days < 21 THEN 'c. 14-20 days'
+               WHEN promise_window_days < 31 THEN 'd. 21-30 days'
+               ELSE 'e. 31+ days'
+             END AS label,
+             count(*) AS delivered_orders,
+             avg(CASE WHEN is_late THEN 1.0 ELSE 0.0 END) AS late_share
+      FROM fact_orders
+      WHERE is_late IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+      GROUP BY 1
+      ORDER BY 1
+
+  - id: payment_ops
+    name: Payment operations by type
+    version: "1.0.0"
+    unit: mixed
+    format: table
+    grain: payment_type
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Orders, paid value, average instalments and voucher share by primary payment type. Instalment
+      count matters operationally (card settlement risk), not just commercially.
+    sql: >-
+      SELECT primary_payment_type AS label,
+             count(*) AS orders,
+             sum(payment_value) AS paid_value,
+             avg(max_installments) AS avg_installments,
+             median(payment_value) AS median_value
+      FROM fact_orders
+      WHERE payment_value IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+      GROUP BY 1
+      ORDER BY paid_value DESC
+
+  - id: status_funnel
+    name: Order status distribution
+    version: "1.1.0"
+    unit: count
+    format: integer
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Order count by status, ordered by the lifecycle (created → approved → … → delivered, plus
+      canceled/unavailable). Shows what happened to every order in the window, not just the ones
+      that reached a customer.
+    sql: >-
+      SELECT order_status AS label, count(*) AS orders,
+             count(*) * 1.0 / nullif(sum(count(*)) OVER (), 0) AS share
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+      GROUP BY 1
+      ORDER BY orders DESC
+
+  - id: items_without_seller_sla
+    name: Lines shipped after the seller deadline
+    version: "1.0.0"
+    unit: count
+    format: integer
+    grain: order_line
+    source: fact_order_items
+    supports: [category]
+    definition: >
+      Order lines whose carrier hand-off happened after the seller's shipping limit date. The
+      seller-side failure mode that customer-facing delivery metrics hide.
+    sql: >-
+      SELECT count(*) AS late_lines, count(*) * 100.0 / nullif(count(DISTINCT i.order_id), 0) AS per_100_orders
+      FROM fact_order_items i
+      JOIN fact_orders f USING (order_id)
+      WHERE f.delivered_carrier_ts IS NOT NULL
+        AND f.delivered_carrier_ts > i.shipping_limit_ts
+        AND i.purchase_ts >= '{date_from}' AND i.purchase_ts < '{date_to}' {categories}
+
+  # ===========================================================================================
+  # CUSTOMER 360
+  # ===========================================================================================
+  - id: rfm_segments
+    name: RFM segments
+    version: "1.0.0"
+    unit: count
+    format: integer
+    grain: customer
+    source: fact_orders
+    supports: []
+    definition: >
+      Classic RFM: Recency (days from last order to the dataset's last purchase), Frequency (order
+      count), Monetary (sum of item value). Each dimension is scored 1-5 by quintile across people;
+      the three scores are collapsed into seven business-readable segments (champions, loyal,
+      at-risk, hibernating, new, promising, needs attention).
+    caveats:
+      - Recency is measured against the dataset end (2018-10-17), not today. A "recency" of 400 days
+        means 400 days before the snapshot ended.
+      - Only people with at least one order are scored (all 96,096) — there are no prospects in this data.
+    sql: >-
+      WITH base AS (
+        SELECT c.customer_key, c.state, c.region,
+               date_diff('day', c.last_order_ts, DATE '2018-10-17') AS recency_days,
+               c.lifetime_orders AS frequency,
+               coalesce(f.monetary, 0) AS monetary
+        FROM dim_customer c
+        LEFT JOIN (
+          SELECT customer_unique_id, sum(item_value) AS monetary
+          FROM fact_orders fo JOIN dim_customer dc USING (customer_unique_id)
+          WHERE fo.purchase_ts < '{date_to}'
+          GROUP BY 1
+        ) f USING (customer_unique_id)
+      ),
+      scored AS (
+        SELECT *,
+          ntile(5) OVER (ORDER BY recency_days DESC) AS r_score,      -- 5 = most recent
+          ntile(5) OVER (ORDER BY frequency ASC) AS f_score,
+          ntile(5) OVER (ORDER BY monetary ASC) AS m_score
+        FROM base
+      ),
+      segments AS (
+        SELECT *, (r_score + f_score + m_score) / 3.0 AS rfm_avg FROM scored
+      )
+      SELECT CASE
+               WHEN f_score = 1 AND r_score <= 2 THEN 'at risk (was valuable)'
+               WHEN r_score >= 4 AND f_score >= 4 AND m_score >= 4 THEN 'champions'
+               WHEN r_score >= 3 AND f_score >= 3 THEN 'loyal'
+               WHEN r_score <= 2 AND f_score <= 2 THEN 'hibernating'
+               WHEN r_score <= 2 AND f_score >= 3 THEN 'at risk'
+               WHEN r_score >= 4 AND f_score = 1 THEN 'new'
+               ELSE 'promising'
+             END AS segment,
+             count(*) AS customers,
+             avg(recency_days) AS avg_recency_days,
+             avg(frequency) AS avg_orders,
+             sum(monetary) AS monetary,
+             avg(monetary) AS avg_monetary
+      FROM segments
+      GROUP BY 1
+      ORDER BY monetary DESC
+
+  - id: retention_cohorts
+    name: Retention cohort matrix
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: cohort_month
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Monthly acquisition cohorts (first purchase month) followed forward: of the people who first
+      bought in month 0, what share bought again in month 1, 2, 3… Only complete months are used, so
+      a cohort is never penalised by the truncated tail.
+    caveats:
+      - 'A person appears at most once per month; a repeat purchase inside the same month is not a
+        separate retention event.'
+    sql: >-
+      WITH purchases AS (
+        SELECT dc.customer_key, dc.first_order_month AS cohort_month,
+               date_trunc('month', fo.purchase_ts)::DATE AS order_month
+        FROM fact_orders fo
+        JOIN dim_customer dc USING (customer_unique_id)
+        JOIN dim_date d ON d.date_key = fo.purchase_date_key
+        WHERE d.is_complete_month AND fo.purchase_ts >= '{date_from}' AND fo.purchase_ts < '{date_to}'
+          {states} {regions}
+        GROUP BY 1, 2, 3
+      ),
+      sized AS (
+        SELECT cohort_month, count(DISTINCT customer_key) AS cohort_size FROM purchases GROUP BY 1
+      ),
+      retained AS (
+        SELECT p.cohort_month,
+               date_diff('month', p.cohort_month, p.order_month) AS month_offset,
+               count(DISTINCT p.customer_key) AS customers
+        FROM purchases p
+        GROUP BY 1, 2
+      )
+      SELECT r.cohort_month, s.cohort_size, r.month_offset, r.customers,
+             r.customers * 1.0 / nullif(s.cohort_size, 0) AS retention_rate
+      FROM retained r
+      JOIN sized s USING (cohort_month)
+      WHERE r.month_offset BETWEEN 0 AND 11
+      ORDER BY r.cohort_month, r.month_offset
+
+  - id: review_distribution
+    name: Review score distribution
+    version: "1.1.0"
+    unit: count
+    format: integer
+    grain: order
+    source: fact_orders
+    supports: [state, region]
+    definition: >
+      Count and share of each 1-5 star score among reviewed orders in the window. The shape matters:
+      57.8% five-star next to 11.6% one-star is bimodal, so a mean alone misleads.
+    sql: >-
+      SELECT review_score AS label, count(*) AS reviews,
+             count(*) * 1.0 / nullif(sum(count(*)) OVER (), 0) AS share
+      FROM fact_orders
+      WHERE review_score IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+      GROUP BY 1
+      ORDER BY 1
+
+  - id: review_vs_delivery
+    name: Review score by delivery outcome
+    version: "1.0.0"
+    unit: score_1_5
+    format: decimal
+    grain: order
+    source: fact_orders
+    supports: []
+    definition: >
+      Average review score for late vs on-time deliveries. Quantifies the coupling between logistics
+      and satisfaction — the single most actionable finding in this dataset.
+    sql: >-
+      SELECT CASE WHEN is_late THEN 'late' ELSE 'on time' END AS label,
+             avg(review_score) AS avg_score,
+             count(*) AS orders,
+             sum(item_value) AS gmv
+      FROM fact_orders
+      WHERE review_score IS NOT NULL AND is_late IS NOT NULL
+        AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}'
+      GROUP BY 1
+      ORDER BY 1
+
+  - id: review_comments
+    name: Reviews with a written comment
+    version: "1.0.0"
+    unit: percent
+    format: percent
+    grain: order
+    source: fact_orders
+    supports: []
+    definition: >
+      Share of reviews that carry free text, and their average length. Only 41.3% of reviews say
+      anything, which is why text analytics cannot be the primary satisfaction signal here.
+    caveats:
+      - >-
+        Comment presence is not a quality signal — satisfied customers write less, so the text corpus
+        over-represents complaints even though the mean score is 4.09.
+      - >-
+        `comment_length` is a character count from the source review table; whitespace-only comments
+        are counted as text by the upstream extractor.
+    sql: >-
+      SELECT avg(CASE WHEN comment_length > 0 THEN 1.0 ELSE 0.0 END) AS value,
+             avg(comment_length) FILTER (WHERE comment_length > 0) AS avg_comment_length,
+             count(*) AS reviews
+      FROM fact_orders
+      WHERE review_score IS NOT NULL AND purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}'
+
+  - id: value_by_state
+    name: Customer value by state
+    version: "1.0.0"
+    unit: BRL
+    format: currency
+    grain: state
+    source: fact_orders
+    supports: []
+    definition: >
+      Orders, GMV, AOV and on-time rate per state, ranked by GMV. The drill-down that answers
+      "where is the money and where do we fail".
+    sql: >-
+      SELECT customer_state AS state, count(*) AS orders, sum(item_value) AS gmv,
+             sum(item_value) / nullif(count(*) FILTER (WHERE item_count > 0), 0) AS aov,
+             avg(CASE WHEN is_late THEN 0.0 ELSE 1.0 END) AS on_time_rate,
+             count(*) FILTER (WHERE is_late IS NOT NULL) AS delivered_orders
+      FROM fact_orders
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}'
+      GROUP BY 1
+      ORDER BY gmv DESC
+
+  - id: category_performance
+    name: Category performance
+    version: "1.0.0"
+    unit: mixed
+    format: table
+    grain: order_line
+    source: fact_order_items
+    supports: [state, region]
+    # Deliberately no `category` support: this KPI *is* the category breakdown, so a category filter
+    # would collapse it to one row. The single-category case is served by `_category_kpi_ids`' siblings
+    # (seller_performance) and by filtering the returned frame.
+    definition: >
+      GMV, lines, average price and freight ratio per product category. Uncategorised products are
+      shown as their own category rather than silently dropped.
+    sql: >-
+      SELECT coalesce(category_en, 'unknown') AS category,
+             sum(price) AS gmv,
+             count(*) AS lines,
+             avg(price) AS avg_price,
+             sum(freight_value) / nullif(sum(price), 0) AS freight_ratio,
+             count(*) FILTER (WHERE is_uncategorised) AS uncategorised_lines
+      FROM fact_order_items
+      WHERE purchase_ts >= '{date_from}' AND purchase_ts < '{date_to}' {states} {regions}
+      GROUP BY 1
+      ORDER BY gmv DESC
+
+  - id: customer_geo
+    name: Customers by region
+    version: "1.0.0"
+    unit: count
+    format: integer
+    grain: customer
+    source: dim_customer
+    supports: []
+    definition: >
+      Resolved people and repeat customers by macro-region. 68.6% of customers are in the Southeast;
+      the Northeast is under-penetrated but has the longest delivery times.
+    sql: >-
+      SELECT region, count(*) AS customers,
+             count(*) FILTER (WHERE is_repeat_customer) AS repeat_customers,
+             avg(lifetime_orders) AS avg_orders
+      FROM dim_customer
+      GROUP BY 1
+      ORDER BY customers DESC

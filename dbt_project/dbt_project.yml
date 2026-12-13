@@ -1,0 +1,53 @@
+name: 'meridian'
+version: '1.0.0'
+config-version: 2
+
+profile: 'meridian'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+# Business logic constants live here so they are reviewable in one place.
+vars:
+  # Olist is a static export; anything after this date is a truncated tail and is excluded
+  # from comparably-windowed metrics (see DECISIONS 0018).
+  'data_cutoff_month': '2018-08'
+  # First month with any data; 2016-09 starts mid-month and is excluded from trends.
+  'first_data_month': '2016-09'
+  'reporting_start': '2016-01-01'
+  'reporting_end': '2019-12-31'
+  # Late-arrival lookback for incremental facts, in days (watermark safety margin).
+  'incremental_lookback_days': 3
+
+models:
+  meridian:
+    silver:
+      +schema: silver
+      +materialized: view
+      # Tags are explicit rather than inherited: dbt 1.7 does not merge `+tags` down the tree,
+      # so `--select tag:silver` would silently match nothing (caught by the first dbt run).
+      +tags: ['silver']
+    gold:
+      +schema: gold
+      +materialized: table
+      +tags: ['gold']
+      # Facts are the only incremental models: they carry the watermark. Dimensions are
+      # small enough to rebuild fully, which keeps surrogate keys stable.
+      +persist_docs:
+        relation: true
+        columns: true
+
+on-run-start:
+  - "{{ log('Meridian ELT starting — target ' ~ target.name ~ ' on ' ~ target.path, info=True) }}"
+
+on-run-end:
+  - "{{ log('Meridian ELT finished — ' ~ results | length ~ ' node(s) executed', info=True) }}"

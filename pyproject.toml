@@ -27,10 +27,14 @@ ignore = [
     "PLR0912", # orchestration branches
     "PLR0911",
     "B008",
+    "RUF001",  # typographic punctuation (en dash, ×, ·) is deliberate in the UI and documentation
+    "RUF002",
+    "RUF003",
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ARG001", "ARG002", "PLR2004", "S101", "B011", "PLR0915"]
+"app/*" = ["PLR0915", "PLR0912", "ARG001"]
 "src/eda.py" = ["PLR0915", "PLR0914"]
 "src/quality.py" = ["PLR0915"]
 

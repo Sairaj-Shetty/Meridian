@@ -67,6 +67,7 @@ class Settings:
     figures_dir: Path
     logs_dir: Path
     duckdb_path: Path
+    dbt_project_dir: Path
     # Source of raw CSVs: "auto" (kagglehub -> manual cache), "kaggle" or "manual".
     raw_source: str
     #: Minimum number of physical CSV rows accepted per dataset (guards against truncated files).
@@ -156,11 +157,12 @@ def get_settings(env_override: str | None = None) -> Settings:
     reports_dir = _resolve("MERIDIAN_REPORTS_DIR", repo_root / "reports", repo_root=repo_root)
     logs_dir = _resolve("MERIDIAN_LOGS_DIR", repo_root / "logs", repo_root=repo_root)
 
+    raw_dir = _resolve("MERIDIAN_RAW_DIR", data_dir / "raw", repo_root=repo_root)
     settings = Settings(
         env=env,
         repo_root=repo_root,
         data_dir=data_dir,
-        raw_dir=_resolve("MERIDIAN_RAW_DIR", data_dir / "raw", repo_root=repo_root),
+        raw_dir=raw_dir,
         lakehouse_dir=lakehouse_dir,
         bronze_dir=lakehouse_dir / "bronze",
         silver_dir=lakehouse_dir / "silver",
@@ -170,6 +172,7 @@ def get_settings(env_override: str | None = None) -> Settings:
         figures_dir=reports_dir / "figures",
         logs_dir=logs_dir,
         duckdb_path=Path(os.getenv("MERIDIAN_DUCKDB_PATH", str(lakehouse_dir / "meridian.duckdb"))),
+        dbt_project_dir=_resolve("MERIDIAN_DBT_PROJECT_DIR", repo_root / "dbt_project", repo_root=repo_root),
         raw_source=os.getenv("MERIDIAN_RAW_SOURCE", "auto").strip().lower(),
         min_rows_ratio=float(os.getenv("MERIDIAN_MIN_ROWS_RATIO", "0.90")),
         row_cap=int(os.getenv("MERIDIAN_ROW_CAP", "500")),

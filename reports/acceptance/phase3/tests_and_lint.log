@@ -1,0 +1,12 @@
+Meridian Phase 3 — acceptance test + lint run (2026-12-13 04:47 UTC)
+
+## pytest (full suite) -q
+.................................................                        [100%]
+121 passed in 118.72s (0:01:58)
+
+## pytest tests/test_kpis.py -q
+.................................................                        [100%]
+49 passed in 14.29s
+
+## ruff check .
+All checks passed!

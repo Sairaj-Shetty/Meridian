@@ -20,13 +20,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ingest.load_raw import IngestionError, IngestionSummary, ensure_raw_files, ingest_all
-from src import db, eda, quality
+from src import db, docs, eda, quality, reconcile
 from src.config import ConfigError, Settings, get_settings
 from src.contracts import DATASETS
 
@@ -171,6 +172,135 @@ def cmd_reconcile(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if report.ok else 1
 
 
+def cmd_dbt(args: argparse.Namespace, settings: Settings) -> int:
+    """Run the dbt ELT (silver -> gold), then the layer reconciliation.
+
+    Uses `dbt build` so models, schema tests and custom business tests run in one pass and the
+    command fails if any test fails (the quality gate CI depends on).
+    """
+    import shutil
+    import subprocess
+
+    dbt_bin = shutil.which("dbt") or str(Path(sys.executable).parent / "dbt")
+    project_dir = settings.dbt_project_dir
+    env = {
+        **os.environ,
+        "MERIDIAN_DUCKDB_PATH": str(settings.duckdb_path),
+        # dbt thread count: serial execution is deliberately slow-but-safe for a single-writer
+        # DuckDB file. Tests are cheap; model builds are seconds. Exposed for CI tuning.
+        "DBT_THREADS": os.getenv("DBT_THREADS", "1"),
+    }
+    command = [dbt_bin, "build", "--profiles-dir", str(project_dir), "--project-dir", str(project_dir)]
+    if getattr(args, "full_refresh", False):
+        command += ["--full-refresh", "--no-partial-parse"]
+    if getattr(args, "select", None):
+        command += ["--select", args.select]
+    print("$ " + " ".join(command))
+    completed = subprocess.run(command, cwd=project_dir, env=env, check=False)
+    if completed.returncode != 0:
+        print("dbt build failed — see the log above", file=sys.stderr)
+        return completed.returncode
+    return cmd_reconcile_layers(args, settings)
+
+
+def cmd_reconcile_layers(args: argparse.Namespace, settings: Settings) -> int:
+    """bronze -> silver -> gold reconciliation report."""
+    run_id = getattr(args, "run_id", None) or _new_run_id()
+    conn = db.connect(settings=settings)
+    try:
+        report = reconcile.build_report(conn, run_id)
+        path = reconcile.write_report(report, settings.reports_dir / "reconciliation.md")
+    finally:
+        conn.close()
+    print(f"layer reconciliation -> {path} ({sum(1 for c in report.checks if c.ok)}/{len(report.checks)} ok)")
+    for failure in report.failures:
+        print(f"  UNRECONCILED {failure.layer}.{failure.dataset}: {failure.explanation}", file=sys.stderr)
+    return 0 if report.ok else 1
+
+
+def cmd_docs(args: argparse.Namespace, settings: Settings) -> int:
+    """Generate the gold data dictionary and the dbt lineage graph."""
+    run_id = getattr(args, "run_id", None) or _new_run_id()
+    manifest = settings.dbt_project_dir / "target" / "manifest.json"
+    conn = db.connect(settings=settings)
+    try:
+        relations = docs.build_dictionary(conn, manifest)
+        edges = docs.build_lineage(manifest)
+    finally:
+        conn.close()
+    dictionary = docs.write_dictionary(relations, settings.repo_root / "docs" / "data_dictionary.md", run_id=run_id)
+    lineage = docs.write_lineage(edges, settings.repo_root / "docs" / "lineage.md", run_id=run_id)
+    print(f"data dictionary -> {dictionary} ({len(relations)} relations)")
+    print(f"lineage         -> {lineage} ({len(edges)} edges)")
+    return 0 if relations and edges else 1
+
+
+def cmd_kpis(args: argparse.Namespace, settings: Settings) -> int:
+    """Execute every KPI in the store against gold and write the sweep report.
+
+    Exits non-zero if any definition fails, so CI treats a broken KPI like a broken model.
+    """
+    from src import kpi
+
+    store = kpi.load_store()
+    defaults = store["defaults"]
+    filters = kpi.KpiFilters(
+        date_from=getattr(args, "date_from", None) or defaults["date_from"],
+        date_to=getattr(args, "date_to", None) or defaults["date_to"],
+        complete_months_only=bool(defaults["complete_months_only"]),
+    )
+    conn = db.connect(settings=settings, read_only=True)
+    rows: list[dict] = []
+    try:
+        for kpi_id, definition in kpi.definitions(store).items():
+            result = kpi.run(kpi_id, filters, conn, store=store)
+            rows.append(
+                {
+                    "kpi": kpi_id,
+                    "name": definition.name,
+                    "version": result.version,
+                    "grain": definition.grain,
+                    "format": definition.format,
+                    "rows": len(result.frame),
+                    "ms": round(result.duration_ms, 1),
+                    "status": "ok" if result.ok else "FAIL",
+                    "error": result.error or "",
+                    "first_row": result.frame.head(1).to_dict("records")[0] if result.ok and not result.frame.empty else {},
+                }
+            )
+    finally:
+        conn.close()
+
+    ok = sum(1 for row in rows if row["status"] == "ok")
+    total_ms = sum(row["ms"] for row in rows)
+    target = settings.reports_dir / "kpi_sweep.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Meridian — KPI sweep",
+        "",
+        f"* store version `{store['version']}` (schema `{store['schema_version']}`), {len(rows)} KPIs",
+        f"* window **{filters.date_from} → {filters.date_to}** (exclusive), complete months only: `{filters.complete_months_only}`",
+        f"* result: **{ok}/{len(rows)} ok**, total {total_ms / 1000:.2f} s",
+        "",
+        "| kpi | name | v | grain | rows | ms | status |",
+        "|---|---|---|---|---:|---:|---|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| `{row['kpi']}` | {row['name']} | {row['version']} | {row['grain']} | {row['rows']} | "
+            f"{row['ms']:.1f} | {row['status']} |"
+        )
+    failures = [row for row in rows if row["status"] != "ok"]
+    if failures:
+        lines += ["", "## Failures", ""]
+        lines += [f"* `{row['kpi']}` — {row['error']}" for row in failures]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{ok}/{len(rows)} KPIs ok in {total_ms / 1000:.2f} s -> {target}")
+    for row in failures:
+        print(f"  FAIL {row['kpi']}: {row['error']}", file=sys.stderr)
+    return 0 if not failures else 1
+
+
 def cmd_bronze(args: argparse.Namespace, settings: Settings) -> int:
     """The Phase-1 gate: ingest -> validate -> reconcile -> eda. Stops at the first failure."""
     exit_code = cmd_ingest(args, settings)
@@ -248,6 +378,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_bronze.add_argument("--force", action="store_true")
     p_bronze.add_argument("--accept-changed-source", action="store_true")
     p_bronze.set_defaults(func=cmd_bronze)
+
+    p_dbt = sub.add_parser("dbt", help="run dbt build (silver + gold) then reconcile layers")
+    common(p_dbt)
+    p_dbt.add_argument("--full-refresh", action="store_true", help="rebuild incremental facts")
+    p_dbt.add_argument("--select", default=None, help="dbt node selection (default: everything)")
+    p_dbt.set_defaults(func=cmd_dbt)
+
+    p_layers = sub.add_parser("reconcile-layers", help="bronze -> silver -> gold reconciliation")
+    common(p_layers)
+    p_layers.set_defaults(func=cmd_reconcile_layers)
+
+    p_docs = sub.add_parser("docs", help="gold data dictionary + dbt lineage")
+    common(p_docs)
+    p_docs.set_defaults(func=cmd_docs)
+
+    p_kpis = sub.add_parser("kpis", help="run every KPI in metrics/kpi_definitions.yaml against gold")
+    p_kpis.add_argument("--date-from", default=None, help="override the store's default window start")
+    p_kpis.add_argument("--date-to", default=None, help="override the store's default window end (exclusive)")
+    p_kpis.set_defaults(func=cmd_kpis)
 
     p_status = sub.add_parser("status", help="recent runs + manifest")
     p_status.add_argument("--limit", type=int, default=15)

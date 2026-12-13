@@ -13,16 +13,26 @@ yet implemented — the phase is named).
 | 0005 | Bronze is landed as-is: everything stays a string | Accepted | 1 |
 | 0006 | Idempotency by content hash + manifest upsert, not by "delete and reload" | Accepted | 1 |
 | 0007 | `pipeline_runs` is written to DuckDB first, Supabase best-effort | Accepted | 1 |
-| 0008 | `review_id` is not a key; `(review_id, order_id)` is | Accepted (silver dedupe) | 2 |
-| 0009 | PII: zip prefixes are masked to state/region level from silver onwards | Draft | 2 |
-| 0010 | Customer identity resolution (MDM-lite) on `customer_unique_id` | Draft | 2 |
-| 0011 | Star schema grain: `fact_order_items` = order line, `fact_orders` = order header | Draft | 2 |
-| 0012 | KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code | Draft | 3 |
+| 0008 | `review_id` is not a key; `(review_id, order_id)` is | **Accepted — implemented** | 2 |
+| 0009 | PII: zip prefixes are masked to state/region level from silver onwards | **Accepted — implemented** | 2 |
+| 0010 | Customer identity resolution (MDM-lite) on `customer_unique_id` | **Accepted — implemented** | 2 |
+| 0011 | Star schema grain: `fact_order_items` = order line, `fact_orders` = order header | **Accepted — implemented** | 2 |
+| 0012 | KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code | **Accepted — implemented** | 3 |
 | 0013 | ML features are built by dbt in gold, never recomputed in Python | Draft | 4 |
 | 0014 | Model promotion requires a ≥1 % PR-AUC improvement over the registered model | Draft | 4 |
 | 0015 | GenAI SQL execution: read-only connection, SELECT-only AST, row cap, timeout, full log | Draft | 5 |
 | 0016 | LLM is optional: rule-based NL→SQL fallback is a first-class code path | Draft | 5 |
 | 0017 | dbt-duckdb pinned to the 1.7 LTS line | Accepted | 1 |
+| 0018 | Reporting window: months outside 2016-09 .. 2018-08 are flagged, not dropped | Accepted | 2 |
+| 0019 | Geography is keyed on state, not zip | Accepted — implemented | 2 |
+| 0020 | Source anomalies are flagged and bounded by tests, never deleted | Accepted — implemented | 2 |
+| 0021 | dbt-duckdb needs a custom `alter_relation_comment` for `persist_docs` | Accepted | 2 |
+| 0022 | Every quality gate must be proven able to fail | Accepted | 2 |
+| 0023 | dbt runs single-threaded on DuckDB | Accepted | 2 |
+| 0024 | Incremental facts use a purchase-date watermark, not `updated_at` | Accepted — implemented | 2 |
+| 0025 | Every KPI declares its grain and its supported filters; unsupported filters are dropped *and reported* | Accepted — implemented | 3 |
+| 0026 | Percent KPIs store 0..1 ratios; the formatter is the only place that multiplies by 100 | Accepted — implemented | 3 |
+| 0027 | BI page structure: four pages, no aggregation SQL outside the KPI layer, AppTest in CI | Accepted — implemented | 3 |
 
 ---
 
@@ -181,82 +191,199 @@ missing if the network is down; the local ledger is the source of truth for reco
 
 ## 0008 — `review_id` is not a key; `(review_id, order_id)` is
 
-**Status:** Accepted for the contract; silver de-duplication lands in Phase 2
+**Status:** Accepted — implemented in `models/silver/int_reviews_deduplicated.sql`
 
-**Context.** The EDA found **814 duplicated `review_id` values** in 99,224 review rows. A naive
-`unique(review_id)` test would either fail forever or force dropping real reviews.
+**Context.** The profile found **814 duplicated `review_id` values** across 99,224 rows, 547 orders
+carrying more than one survey, and 789 review ids appearing on more than one order.
 
-**Decision.** The raw contract asserts uniqueness on `(review_id, order_id)`. Silver keeps one row
-per `(review_id, order_id)` pair, choosing the latest `review_answer_timestamp` deterministically.
-The duplicate count is reported in `reconciliation.md` so the messiness stays visible.
+**Decision.** The raw contract asserts uniqueness on `(review_id, order_id)`. Silver keeps exactly
+one survey **per order**, choosing the one answered last
+(`review_answer_ts DESC, review_creation_ts DESC, review_id DESC` for determinism). No bronze row is
+deleted; the intermediate is a view.
 
-**Consequences.** Review counts in gold trace back to distinct survey responses per order, not to a
-technically-unique id that the source does not actually guarantee.
+**Result.** 99,224 survey rows → 98,673 reviewed orders, i.e. **551 surplus rows removed from 547
+orders**. The reconciliation report asserts that arithmetic exactly — an earlier version of the
+check subtracted the *number of orders* (547) instead of the *surplus rows* (551) and was caught by
+the reconciliation gate, not by a dashboard.
 
 ---
 
 ## 0009 — PII: zip prefixes are masked to state/region level from silver onwards
 
-**Status:** Draft (Phase 2)
+**Status:** Accepted — implemented; enforced by the `assert_pii_not_leaked` dbt test
 
-**Context.** The brief requires `customer_zip_code_prefix` to be masked to region level in every
-silver+ output, while geo analytics still need to work.
+**Context.** `customer_zip_code_prefix` is the only pseudo-identifier in the dataset. The brief
+requires region-level masking in every silver+ output, while geo analysis must still work.
 
-**Proposed decision.** Silver stores `geo_region` (Brazilian macro-region derived from the UF) and
-never the raw 5-digit prefix. `dim_geography` is keyed on `(state, region)` with centroid
-coordinates aggregated from the geolocation file (median lat/lng per prefix, computed **before** the
-prefix is dropped, never exposed). Model features use region-level aggregates, so no per-customer
-location is learnable. Bronze keeps the raw prefix (it is the immutable landing zone) and access is
-documented in the governance page.
+**Decision.**
+* **Bronze** keeps the prefix (immutable landing zone).
+* `int_geolocation_by_zip` is the single consumer: it collapses 1.0 M samples into 19,010 validated
+  prefix centroids and is the only silver relation allowed to hold the prefix.
+* `silver_customers`, `dim_customer`, `dim_geography` and the gold facts expose only **UF +
+  macro-region** (plus a benign `geo_zip_known` boolean and a count of prefixes per state).
+* **Sellers keep their city** (`dim_seller.seller_city`): they are companies, and city is genuinely
+  used for logistics analysis. The asymmetry is deliberate and documented — the test allows it
+  explicitly rather than by omission.
+* `assert_pii_not_leaked` reads `information_schema.columns`, so a *new* model that forgets the
+  policy fails CI even if no row-level assertion would notice.
 
-**Open question to close in Phase 2.** Whether seller zips follow the same rule (sellers are
-businesses; the brief only names customers). Default: same treatment, for symmetry, unless it breaks
-a seller-concentration KPI.
+**Result.** 42 out-of-bbox geolocation rows and 8 prefixes claiming two UFs are excluded from the
+centroids; 27 states survive with populated coordinates.
 
 ---
 
 ## 0010 — Customer identity resolution (MDM-lite) on `customer_unique_id`
 
-**Status:** Draft (Phase 2)
+**Status:** Accepted — implemented in `models/silver/silver_customers.sql`
 
-**Context.** `customer_id` is *per order* (99,441 values) while `customer_unique_id` identifies the
-person (96,096 values). Repeat-purchase and RFM metrics need the person.
+**Decision.** One row per person (`customer_unique_id`, 96,096 values from 99,441 per-order ids).
+`customer_key = substr(md5(customer_unique_id), 1, 16)` — a deterministic surrogate, so a full
+refresh never renumbers a customer and facts/dims stay joinable across rebuilds. The address is the
+most recently observed one (`purchase_ts DESC`), which is explainable to a business user as "where
+we last shipped". `lifetime_orders` is computed from the customer's distinct orders.
 
-**Proposed decision.** `dim_customer` is keyed on a stable surrogate `customer_key` derived from
-`customer_unique_id` (deterministic hash → reproducible across rebuilds), with `customer_unique_id`
-kept as the natural key and the *first observed* city/state as the attribute. Collisions are
-impossible in practice (md5 of a 32-hex id) and the mapping is tested (`unique`, `not_null`,
-`relationships` to `fact_*`).
+**Result.** 2,997 repeat customers (3.1 % of people), average 1.035 orders per person.
 
 ---
 
 ## 0011 — Star schema grain: `fact_order_items` = order line, `fact_orders` = order header
 
-**Status:** Draft (Phase 2)
+**Status:** Accepted — implemented; grain stated in each model's dbt description and DuckDB comment
 
-**Context.** Mixing line-level revenue with header-level timestamps is the classic double-counting
-bug. Delivery SLA and GMV must not be computed from the same fact at the same grain.
+**Decision.**
+* `fact_order_items` — one row per `(order_id, order_item_id)`, 112,650 rows. The **only** relation
+  where line-level revenue may be summed.
+* `fact_orders` — one row per `order_id`, 99,441 rows. Item and freight values are **rolled up
+  upstream** in a CTE, never by joining the line fact (which would fan out).
+* `dim_customer`, `dim_seller`, `dim_product`, `dim_date`, `dim_geography`, plus two conformed
+  mini-dims (`dim_payment_type`, `dim_order_status`) so dashboards never hardcode status strings.
 
-**Proposed decision.** Two facts, documented grains:
+**Enforcement.** `assert_item_value_reconciles` (order rollup == line sum, to the cent),
+`assert_no_double_counting_by_order` (no duplicate order lines, no phantom item counts), and the
+`relationships` tests on every foreign key.
 
-* `fact_order_items` — one row per `(order_id, order_item_id)`; measures: price, freight, quantity=1;
-* `fact_orders` — one row per `order_id`; measures: payment value, review score, delivery durations,
-  late flag, plus `item_count`/`item_value` as **degenerate aggregates** computed upstream.
-
-Every KPI names the fact it reads from. dbt tests assert `sum(fact_order_items.price)` reconciles to
-`fact_orders.item_value` within tolerance, and that `fact_orders` has exactly one row per order.
+**Result.** GMV is identical at every layer: bronze 13,591,643.70 → silver 13,591,643.70 →
+`fact_order_items` 13,591,643.70 → `fact_orders` rollup 13,591,643.70 BRL.
 
 ---
 
+## 0018 — Reporting window: months outside 2016-09 .. 2018-08 are flagged, not dropped
+
+**Status:** Accepted — implemented in `models/gold/dim_date.sql`
+
+**Context.** The EDA showed the source is truncated: 2017-11 peaks at 7,544 orders while 2018-10 has
+4. Naive month-over-month charts therefore show a 99.9 % "collapse" that never happened.
+
+**Options.** (a) filter the tail out of the fact tables (loses data, hides the problem);
+(b) leave it to each dashboard to remember (drifts); (c) carry an explicit flag.
+
+**Decision.** (c). `dim_date.is_complete_month` is false for 2016-08 and earlier and for 2018-09
+onwards; the fact keeps every order. Trend KPIs filter on the flag and state the window in their
+definition. `test_month_completeness_flag_matches_the_truncation_finding` pins it to 24 complete
+months.
+
+---
+
+## 0019 — Geography is keyed on state, not zip
+
+**Status:** Accepted — implemented (`dim_geography`)
+
+**Decision.** One row per UF (27), with a population-weighted centroid, a customer/seller count, a
+market-size band, and the macro-region. Zip-level joins are impossible by design (PII), so the
+company's drill-down is region → state, which is also how its operations are actually organised.
+
+---
+
+## 0020 — Source anomalies are flagged and bounded by tests, never deleted
+
+**Status:** Accepted — implemented (`fact_orders.flag_*`) 
+
+**Context.** 166 orders have a carrier timestamp *before* the purchase, 8 are marked delivered
+without a delivery timestamp, and 61 were delivered before approval.
+
+**Options.** (a) delete the rows; (b) silently correct them; (c) keep them, flag them, and assert
+they do not grow.
+
+**Decision.** (c). Gold keeps the rows and exposes `flag_carrier_before_purchase`,
+`flag_delivered_without_timestamp`, etc. `assert_business_rules` asserts the *impossible* cases are
+zero (delivered before purchase, negative money, inconsistent late flags) while the *implausible but
+real* ones are reported. A dashboard can filter them; nothing is hidden.
+
+---
+
+## 0021 — dbt-duckdb needs a custom `alter_relation_comment` for `persist_docs`
+
+**Status:** Accepted — implemented in `macros/duckdb_persist_docs.sql`
+
+**Context.** With `+persist_docs: {relation: true, columns: true}`, dbt-duckdb 1.7 raises
+`alter_relation_comment macro not implemented for adapter duckdb` and every gold model fails to
+build. This was hit on the first `dbt build` of gold.
+
+**Decision.** Provide `duckdb__alter_relation_comment` and `duckdb__alter_column_comment` using
+`COMMENT ON`. Descriptions then live in the DuckDB catalogue, where `dbt docs generate`, the data
+dictionary generator and the `assert_grain_documented` test all read them.
+
+---
+
+## 0022 — Every quality gate must be proven able to fail
+
+**Status:** Accepted — implemented in `tests/test_dbt_project.py`
+
+**Context.** A green CI badge is meaningless if the checks cannot go red.
+
+**Decision.** `test_dbt_tests_fail_loudly_on_a_broken_model` mutates `dim_geography` to emit a
+duplicate state and asserts the build exits non-zero. Phase 6 will add the same evidence for the
+pipeline workflow (a deliberately failing quality gate, recorded).
+
+---
+
+## 0023 — dbt runs single-threaded on DuckDB
+
+**Status:** Accepted
+
+**Context.** A 4-thread `dbt build` intermittently died with `SIGSEGV` (exit -11) immediately after
+the two incremental models committed, and DuckDB's single-writer lock blocks a second process from
+building concurrently with a reader.
+
+**Decision.** `threads: 1` by default (`DBT_THREADS` to override). The full graph takes ~20 s
+serial on this dataset, which is cheaper than a flaky pipeline. Tests that build the project use
+their own throw-away database so they never contend for the lock.
+
+---
+
+## 0024 — Incremental facts use a purchase-date watermark, not `updated_at`
+
+**Status:** Accepted — implemented in `fact_orders`, `fact_order_items`
+
+**Context.** The brief asks for incremental loading watermarked by `updated_at`. Olist has no such
+column — it is a static export. Inventing one would be fake.
+
+**Decision.** Watermark on `purchase_ts` with a 3-day lookback (`incremental_lookback_days`) and
+`delete+insert` on the natural key. Consequences, stated honestly:
+
+* re-running is idempotent (proved by `test_running_dbt_twice_does_not_duplicate_rows`);
+* late-arriving corrections older than the lookback window require `--full-refresh` (documented in
+  the README failure story);
+* when a real `updated_at` arrives (Phase 6 cloud story), only the watermark expression changes.
+
+**Verified.** After a build, the incremental branch re-processes exactly the rows inside the
+window (2 orders on the static dataset), not all 99,441.
+
 ## 0012 — KPI definitions live in `metrics/kpi_definitions.yaml`, never in app code
 
-**Status:** Draft (Phase 3)
+**Status:** Accepted — implemented in `metrics/kpi_definitions.yaml` (33 KPIs, store `v2`) + `src/kpi.py`
 
-**Proposed decision.** Each KPI is a YAML record: `name`, `version`, `description`, `grain`,
+**Decision.** Each KPI is a YAML record: `name`, `version`, `description`, `grain`,
 `formula` (human), `sql` (single statement, parameterised by date/state/category), `unit`,
 `owner`, `caveats`. The Streamlit pages *only* render the result of a KPI id, so every number on a
 dashboard can be traced to one SQL statement. A test asserts every KPI id used by the app exists in
 the file and that its SQL runs and returns one row.
+
+**Delivered.** `src/kpi.py` loads and validates the store (unique ids, known formats, known
+placeholders, no write keywords, no relation outside `main_gold`), executes one KPI or many, and
+returns a `KpiResult` carrying the SQL, the bound parameters, the duration and the filters it had to
+drop. `tests/test_kpis.py` proves all 33 execute, that the window totals equal the gold facts, and
+that every page renders headless. Amended by 0025/0026.
 
 ---
 
@@ -322,3 +449,85 @@ adapter API used by Meridian are identical.
 
 **Consequences.** No newest-adapter features (some 1.8+ macros) — acceptable here. Documented so a
 future upgrade is a conscious decision, not an accident.
+
+---
+
+## 0025 — Every KPI declares its grain and its supported filters; unsupported filters are dropped *and reported*
+
+**Status:** Accepted — implemented
+
+**Context.** The naive dashboard pattern is to build one `WHERE` clause and apply it to every query.
+That silently breaks two ways: a customer-grain KPI filtered by state double-counts or under-counts,
+and an order-grain KPI filtered by *seller* or *category* — dimensions that only exist at line grain —
+either fans the fact out (inflating GMV) or throws an error the user cannot interpret.
+
+**Options.**
+
+1. *One filter clause for all KPIs.* Simple, and silently wrong. Rejected.
+2. *Refuse the query when a filter cannot be honoured.* Honest, but hostile: a page dies because the
+   user ticked a category for a GMV card.
+3. **Declare `supports` per KPI; apply what is supported, drop the rest, and surface the drop.**
+
+**Decision.** Option 3. `src/kpi.py` builds each filter clause only if the KPI declares the dimension
+in `supports`; otherwise the filter is added to `KpiResult.dropped_filters`, shown in the SQL-trace
+expander and asserted in tests. `fact_orders` has no `customer_region` column (facts stay narrow), so
+region filters on order-grain KPIs resolve through a **semi-join** on `dim_customer` — never a JOIN,
+which would multiply rows.
+
+**Consequences.**
+
+* A card can never show a number computed at the wrong grain; the worst case is an unfiltered card
+  that says so.
+* The category picker on Operations only moves item-level KPIs (seller quality, line-item SLA); the
+  sidebar states this explicitly.
+* Region shares partition the unfiltered GMV exactly (asserted). A handful of source lines carry a
+  `customer_state` that differs from their order's, so line-grain region views differ from order-grain
+  by up to 0.07 % — bounded by a test rather than hand-waved.
+
+---
+
+## 0026 — Percent KPIs store 0..1 ratios; the formatter is the only place that multiplies by 100
+
+**Status:** Accepted — implemented
+
+**Context.** During the Phase-3 build the same store returned some shares as `0.783` and others as
+`78.33`, and the formatter guessed from magnitude (`v * 100 if v < 10 else v`). That heuristic is
+right only by luck: a genuine 0.0061 ratio rendered as `0.61%` by accident of scale, and any ratio
+above 0.10 — a repeat-purchase rate of 11 %, say — would have been multiplied by 100 a second time
+and shown as `11.00%` when it meant `1100 %`. The magnitude of a number is not evidence about its
+unit.
+
+**Decision.** SQL always returns a ratio in `[-1, 1]`; `app/ui.FORMATTERS` is the only place that
+multiplies by 100, with an explicit `percent_signed` for the NPS proxy (which ranges -1..1). `nps_proxy` was
+re-expressed as a ratio, its version bumped to `1.1.0`, and `test_share_kpis_are_ratios_not_percentages`
+fails the build if any percent-format KPI leaks a 0..100 value.
+
+**Consequences.** One convention, checked by a test. Store version moved to `v2`; the seven KPIs whose
+SQL changed carry `1.1.0`, so an old screenshot is still identifiable.
+
+---
+
+## 0027 — BI page structure: four pages, no aggregation SQL outside the KPI layer, AppTest in CI
+
+**Status:** Accepted — implemented
+
+**Context.** A BI layer can be portfolio theatre — pretty charts with numbers computed ad hoc in the
+page. The Phase-3 acceptance criteria require the opposite: every displayed number traceable to the
+KPI store, filters that work, CSV export, and a visible SQL trace.
+
+**Decision.**
+
+* **Four pages**, each mapped to a review that actually happens: *Executive* (monthly business
+  review), *Operations* (fulfilment/seller quality), *Customer 360* (buyer base, RFM, cohorts,
+  satisfaction), *KPI catalogue* (definition review + a live health sweep of all 33 KPIs).
+* **No aggregation SQL in `app/`.** Pages call `kpi.run` / `kpi.run_many` and render. The only
+  arithmetic in the app layer is presentation (a delta against the previous window, computed by
+  re-running the *same* KPI over a shifted window so the comparison can never drift from the KPI).
+* **Traceability in the UI.** Every KPI results in an expander showing id, version, bound parameters,
+  the exact SQL, the grain and the caveats — the acceptance criterion made literal.
+* **Acceptance by `AppTest`.** `tests/test_kpis.py` runs all four pages headless against the real
+  gold layer and asserts no exception, plus a catalogue sweep that must report 33/33.
+
+**Consequences.** The pages cannot drift from the definitions, and CI catches a broken KPI before a
+reviewer does. The cost is that a new visualisation needs a KPI in the store first — which is the
+point.
