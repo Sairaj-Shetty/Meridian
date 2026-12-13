@@ -1,0 +1,67 @@
+version: 2
+
+# ---------------------------------------------------------------------------------------------
+# Silver layer documentation.
+#
+# Gold models carry their grain in `models/gold/schema.yml`; the conformed silver tables are read
+# directly by the DataOps gates (reconciliation, KPI helpers) and by analysts, so they need a
+# declared grain too. Without this file the `docs.grains` gate reports them as undocumented —
+# which is the gate working as intended, not a false positive.
+# ---------------------------------------------------------------------------------------------
+
+models:
+  - name: silver_customers
+    description: >
+      **Grain: one row per resolved person (`customer_unique_id`)**, 96,096 rows.
+      MDM-lite identity resolution (DECISIONS 0010): `customer_id` is per order, the person is not.
+      Carries a deterministic `customer_key` (md5 prefix, stable across rebuilds). PII policy 0009:
+      no zip prefix, no city — only the UF and macro-region survive.
+    columns:
+      - name: customer_key
+        description: Deterministic md5-prefix surrogate key; stable across full rebuilds.
+        tests: [not_null, unique]
+      - name: customer_unique_id
+        description: The person. Unique by construction of the resolution rule.
+        tests: [not_null, unique]
+
+  - name: silver_geography
+    description: >
+      **Grain: one row per Brazilian state (UF)**, 27 rows. Sample-weighted centroid of every zip
+      prefix observed for the state, plus customer and seller counts. The zip prefix itself is
+      deliberately absent (DECISIONS 0009).
+    columns:
+      - name: state
+        description: Two-letter UF code; the join key for both customer and seller geography.
+        tests: [not_null, unique]
+
+  - name: silver_order_items
+    description: >
+      **Grain: one row per order line (`order_id`, `order_item_id`)**, 112,650 rows. The grain
+      gold's `fact_order_items` is built on. Adds product and seller attributes so the fact stays a
+      single join; zero-price and free-freight lines are flagged, not dropped.
+    columns:
+      - name: order_id
+        description: Order the line belongs to.
+        tests: [not_null]
+      - name: order_item_id
+        description: 1-based line number within the order.
+        tests: [not_null]
+
+  - name: silver_products
+    description: >
+      **Grain: one row per product (`product_id`)**, 32,951 rows. Portuguese category names
+      translated where a mapping exists (71 of 73 observed) and the untranslated remainder flagged
+      through `is_uncategorised` rather than silently bucketed.
+    columns:
+      - name: product_id
+        description: Product identifier from the catalogue.
+        tests: [not_null, unique]
+
+  - name: silver_sellers
+    description: >
+      **Grain: one row per seller (`seller_id`)**, 3,095 rows. Seller directory with zip prefix
+      reduced to state and macro-region; lifetime item value is carried for seller-level ranking.
+    columns:
+      - name: seller_id
+        description: Seller identifier.
+        tests: [not_null, unique]

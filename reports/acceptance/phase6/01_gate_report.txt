@@ -1,0 +1,27 @@
+=== dataops gate (fail-on critical) ===
+# DataOps gate report
+
+**VERDICT: WARNING** · generated 2026-12-13T17:57:36Z · fail-on `critical`
+
+10 ok · 1 warning · 0 critical · 0 skipped
+
+| gate | group | severity | detail |
+|---|---|---|---|
+| `model.drift` | model | ⚠️ warning | 7 feature(s) shifted (22% of tested columns): avg_seller_sla_days, max_seller_sla_days, seller_prior_avg_days, month_of_year |
+| `bronze.artefacts` | data | ✅ ok | 9 parquet artefacts present |
+| `bronze.checksums` | data | ✅ ok | every sidecar matches its parquet file |
+| `bronze.manifest` | data | ✅ ok | 9 datasets, every bronze row count matches the manifest |
+| `lakehouse.exists` | data | ✅ ok | meridian.duckdb is present |
+| `layer.reconciliation` | data | ✅ ok | 25/25 layer checks reconcile (exact counts, documented dedupe, value invariants) |
+| `dbt.manifest` | docs | ✅ ok | 140 dbt nodes in the built manifest |
+| `docs.grains` | docs | ✅ ok | 16 relations documented with a grain |
+| `model.skill` | model | ✅ ok | delivery_risk out-of-time ROC 0.743 / PR-AUC 0.116 (floor 0.05) |
+| `kpi.sweep` | quality | ✅ ok | 33/33 KPIs executed in 1144 ms |
+| `security.secrets` | security | ✅ ok | no credential-shaped assignment in tracked text files |
+
+A `skipped` check means the artefact was absent, not that it passed. The distinction is the
+point: a gate that reports green because it could not run is worse than no gate.
+
+
+VERDICT: WARNING — 0 critical, 1 warning, 10 ok, 0 skipped
+exit=0

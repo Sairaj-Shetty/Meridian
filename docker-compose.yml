@@ -1,0 +1,75 @@
+# Meridian — local/production container stack.
+#
+# Two services, one image:
+#   app        the Streamlit BI surface, always on, port 8501
+#   pipeline   the batch ELT + gates, behind a profile so `docker compose up` does not run it
+#
+#   docker compose up -d                                  # app only
+#   docker compose --profile pipeline run --rm pipeline   # ingest -> dbt -> gates -> freshness
+#
+# The warehouse is a bind mount, not a volume, on purpose: DuckDB is a single file and the point of
+# this stack is that the file you inspect on the host is the file the app served. A named volume
+# would still work for CI but hides the artefact that the freshness gate exists to protect.
+
+name: meridian
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: meridian:local
+    ports:
+      - "8501:8501"
+    environment:
+      MERIDIAN_ENV: prod
+      MERIDIAN_DUCKDB_PATH: /app/data/lakehouse/meridian.duckdb
+      MERIDIAN_DATA_DIR: /app/data
+      MERIDIAN_REPORTS_DIR: /app/reports
+      MERIDIAN_LOGS_DIR: /app/logs
+      # No read-only switch is passed because the app has none: `app/ui.connect_read_only()` always
+      # opens DuckDB read-only. Do not run `app` and `pipeline` against the same file at the same
+      # time — one read-write handle plus one read-only handle on a single DuckDB file is the
+      # documented failure mode (DECISIONS 0026). Quiesce the app during a pipeline run.
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+      - ./logs:/app/logs
+      - ./metrics:/app/metrics:ro
+    healthcheck:
+      test: ["CMD", "python", "-m", "src.dataops", "preflight", "--json"]
+      interval: 30s
+      timeout: 20s
+      start_period: 40s
+      retries: 3
+    restart: unless-stopped
+
+  pipeline:
+    profiles: ["pipeline"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: meridian:local
+    environment:
+      MERIDIAN_ENV: prod
+      MERIDIAN_DUCKDB_PATH: /app/data/lakehouse/meridian.duckdb
+      MERIDIAN_DATA_DIR: /app/data
+      MERIDIAN_REPORTS_DIR: /app/reports
+      MERIDIAN_LOGS_DIR: /app/logs
+      MERIDIAN_RAW_SOURCE: manual
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+      - ./logs:/app/logs
+    # `ingest` exits 0 when every bronze file is already current (idempotent), so this is safe to
+    # run on a schedule. The gates at the end decide whether the run is a success.
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        python -m src.run_pipeline ingest || echo "ingest: no new raw files (expected without Kaggle credentials)"
+        python -m src.run_pipeline dbt
+        python -m src.dataops gate --fail-on critical --out reports/acceptance/pipeline/gates.md
+        python -m src.dataops freshness
+    restart: "no"

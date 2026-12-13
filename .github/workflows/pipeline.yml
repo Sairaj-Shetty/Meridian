@@ -1,0 +1,149 @@
+name: pipeline
+
+# The scheduled DataOps pipeline: ingest → dbt → gates → freshness, on a cron, plus a manual run.
+#
+# Design notes that matter more than the YAML:
+#
+#  * Every gate step can fail the run. `python -m src.dataops` returns non-zero on a critical
+#    finding, or a stale warehouse, and nothing here pipes it through `|| true`.
+#  * A scheduled run with no data must say so. The repo does not carry the Olist CSVs (Kaggle
+#    licence), so the ingest step is guarded by the same `MERIDIAN_RUN_E2E` variable the e2e job
+#    uses; when it is off the run *fails* the freshness assertion rather than reporting green on an
+#    empty warehouse. That is the honest outcome: a pipeline that has no data is not healthy.
+#  * Reports are uploaded even when a step fails, because the failure report is the useful artefact.
+#
+# Secrets required when ingest is enabled: KAGGLE_USERNAME, KAGGLE_KEY.
+
+on:
+  schedule:
+    # 04:15 UTC daily — after the Kaggle mirror's usual refresh window, before the EU workday.
+    - cron: "15 4 * * *"
+  workflow_dispatch:
+    inputs:
+      skip_ingest:
+        description: "Rebuild dbt on existing bronze (no Kaggle fetch)"
+        type: boolean
+        default: false
+      fail_on:
+        description: "Lowest severity that fails the gate run"
+        type: choice
+        options: [critical, warning, never]
+        default: critical
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.11"
+  MERIDIAN_ENV: prod
+  MERIDIAN_RAW_SOURCE: manual
+  MERIDIAN_DUCKDB_PATH: ${{ github.workspace }}/data/lakehouse/meridian.duckdb
+  MERIDIAN_DATA_DIR: ${{ github.workspace }}/data
+  MERIDIAN_REPORTS_DIR: ${{ github.workspace }}/reports
+  MERIDIAN_LOGS_DIR: ${{ github.workspace }}/logs
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      # Bronze is cached between scheduled runs: the source is a static export, so a re-download
+      # every night is 100 MB of pointless traffic. The cache key includes the ingest contract, so
+      # a schema change busts it instead of silently reusing old parquet files.
+      - name: Restore bronze from cache
+        id: bronze-cache
+        uses: actions/cache@v4
+        with:
+          path: data/bronze
+          key: bronze-${{ hashFiles('src/contracts.py', 'ingest/**') }}-${{ github.run_id }}
+          restore-keys: |
+            bronze-${{ hashFiles('src/contracts.py', 'ingest/**') }}-
+
+      - name: Fetch Olist data from Kaggle
+        if: ${{ inputs.skip_ingest != 'true' && vars.MERIDIAN_RUN_E2E == 'true' }}
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          pip install "kagglehub==0.3.4"
+          python - <<'PY'
+          import pathlib, shutil
+          import kagglehub
+          src = pathlib.Path(kagglehub.dataset_download("olistbr/brazilian-ecommerce"))
+          dst = pathlib.Path("data/raw"); dst.mkdir(parents=True, exist_ok=True)
+          for f in src.glob("*.csv"):
+              shutil.copy2(f, dst / f.name)
+          print(f"{len(list(dst.glob('*.csv')))} CSV file(s) staged in data/raw")
+          PY
+
+      - name: Ingest into bronze (idempotent — a second run is a no-op)
+        if: ${{ inputs.skip_ingest != 'true' && vars.MERIDIAN_RUN_E2E == 'true' }}
+        run: |
+          python -m src.run_pipeline ingest --run-id "cron-${GITHUB_RUN_ID}-1"
+          python -m src.run_pipeline validate
+
+      - name: Build silver + gold (dbt build = models + schema tests + business tests)
+        if: ${{ vars.MERIDIAN_RUN_E2E == 'true' }}
+        run: python -m src.run_pipeline dbt
+
+      # The gate run is *always* attempted, even on a runner with no warehouse. With no lakehouse it
+      # exits non-zero (allow_missing is deliberately not passed) — that is the honest signal.
+      - name: DataOps gates
+        id: gates
+        run: |
+          python -m src.dataops gate \
+            --fail-on "${{ inputs.fail_on || 'critical' }}" \
+            --out reports/acceptance/pipeline/gates.md \
+            --json > reports/acceptance/pipeline/gates.json
+
+      - name: Freshness SLA (30 days for a static export)
+        id: freshness
+        run: python -m src.dataops freshness --json | tee reports/acceptance/pipeline/freshness.json
+
+      - name: Platform status snapshot
+        if: always()
+        run: |
+          mkdir -p reports/acceptance/pipeline
+          python -m src.dataops status --json > reports/acceptance/pipeline/status.json || true
+
+      - name: Upload the run's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-${{ github.run_id }}
+          path: reports/acceptance/pipeline/
+          retention-days: 30
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Meridian pipeline — run ${GITHUB_RUN_ID}"
+            echo
+            echo "| step | outcome |"
+            echo "|---|---|"
+            echo "| gates | ${{ steps.gates.outcome }} |"
+            echo "| freshness | ${{ steps.freshness.outcome }} |"
+            echo
+            if [ -f reports/acceptance/pipeline/gates.md ]; then
+              head -40 reports/acceptance/pipeline/gates.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

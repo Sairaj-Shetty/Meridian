@@ -36,6 +36,11 @@ models:
       # Tags are explicit rather than inherited: dbt 1.7 does not merge `+tags` down the tree,
       # so `--select tag:silver` would silently match nothing (caught by the first dbt run).
       +tags: ['silver']
+      # Grain documentation for silver travels with the relation too: the `docs.grains` DataOps gate
+      # and the governance page read the DuckDB catalogue, not the YAML.
+      +persist_docs:
+        relation: true
+        columns: true
     gold:
       +schema: gold
       +materialized: table

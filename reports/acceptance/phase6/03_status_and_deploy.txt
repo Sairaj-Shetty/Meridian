@@ -1,0 +1,36 @@
+=== dataops status ===
+lakehouse   : /home/user/Meridian/data/lakehouse/meridian.duckdb  (90 MB)
+last ingest : 2026-12-13T03:42:36Z
+freshness   : PASS — ingest 0.6 days old (SLA 30d) and gold covers through 2018-08-31
+gates       : WARNING (0 critical, 1 warning)
+model customer_churn: ROC 0.611 · held
+model delivery_risk : ROC 0.743 · held
+exit=0
+
+=== deployment contract (11 static checks) ===
+PASS streamlit binds 0.0.0.0 (a proxy cannot reach 127.0.0.1)
+PASS streamlit headless (no browser launch in a container)
+PASS streamlit port 8501
+PASS usage stats disabled
+PASS Dockerfile EXPOSE 8501
+PASS Dockerfile healthcheck runs the preflight
+PASS Dockerfile runs as non-root
+PASS Dockerfile installs runtime requirements only
+PASS compose publishes 8501
+PASS compose mounts the warehouse (not baked into the image)
+PASS no streamlit secrets committed
+
+11/11 deployment-contract checks pass
+
+=== workflow YAML parse + gate-exit-code contract (mirrors the ci.yml dataops-gates job) ===
+parsed .github/workflows/ci.yml  jobs=['lint-and-test', 'dataops-gates', 'bronze-silver-gold-e2e']
+parsed .github/workflows/deploy.yml  jobs=['preflight']
+parsed .github/workflows/pipeline.yml  jobs=['pipeline']
+parsed .github/workflows/retrain.yml  jobs=['retrain']
+dataops gate      with no warehouse -> exit 1  (fails closed OK)
+dataops preflight with no warehouse -> exit 1  (fails closed OK)
+dataops freshness with no warehouse -> exit 1  (fails closed OK)
+exit=0
+
+=== docker availability in this sandbox ===
+docker: not installed — Dockerfile/compose validated by YAML parse + static contract only

@@ -1,0 +1,12 @@
+=== ruff check . ===
+All checks passed!
+exit=0
+
+=== pytest -q (full suite, MERIDIAN_ENV=dev) ===
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+222 passed, 5 warnings in 191.85s (0:03:11)
+
+=== pytest -q -m 'not lakehouse and not slow' (the CI fast job) ===
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+152 passed, 70 deselected, 5 warnings in 15.77s

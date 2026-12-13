@@ -1,0 +1,13 @@
+PASS streamlit binds 0.0.0.0 (a proxy cannot reach 127.0.0.1)
+PASS streamlit headless (no browser launch in a container)
+PASS streamlit port 8501
+PASS usage stats disabled
+PASS Dockerfile EXPOSE 8501
+PASS Dockerfile healthcheck runs the preflight
+PASS Dockerfile runs as non-root
+PASS Dockerfile installs runtime requirements only
+PASS compose publishes 8501
+PASS compose mounts the warehouse (not baked into the image)
+PASS no streamlit secrets committed
+
+11/11 deployment-contract checks pass

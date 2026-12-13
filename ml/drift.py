@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import numpy as np
 import pandas as pd
 
@@ -367,12 +368,87 @@ def markdown_report(report: DriftReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+def compute_drift(
+    model: str,
+    *,
+    conn: duckdb.DuckDBPyConnection | None = None,
+    reference: str = "2018-06:2018-08",
+    current: str = "2018-04:2018-05",
+) -> dict:
+    """Measure drift for ``model`` and return a JSON-ready report.
+
+    Split out of ``main`` so the DataOps retrain gate can measure drift *live* instead of trusting a
+    report file on disk — a stale ``drift.json`` is precisely what would make a scheduled retrain
+    decide "nothing changed" for a month.
+    """
+    from ml import features
+    from src.config import get_settings
+
+    cfg = get_settings()
+    spec = features.get_spec(model)
+    ref_lo, ref_hi = reference.split(":")
+    cur_lo, cur_hi = current.split(":")
+    own = conn is None
+    conn = conn or duckdb.connect(str(cfg.duckdb_path), read_only=True)
+    try:
+        frame = conn.execute(f"SELECT * FROM main_gold.{spec.table}").fetch_df()
+    finally:
+        if own:
+            conn.close()
+    if "purchase_month" not in frame.columns:
+        raise ValueError(f"{spec.table} has no purchase_month; drift is time-windowed only")
+    ref = frame[(frame.purchase_month >= ref_lo) & (frame.purchase_month <= ref_hi)]
+    cur = frame[(frame.purchase_month >= cur_lo) & (frame.purchase_month <= cur_hi)]
+    numeric = [c for c in spec.numeric_features if c in frame.columns]
+    categorical = [c for c in list(spec.categorical_features) + list(spec.high_cardinality_features) if c in frame.columns]
+    report = compare_frames(
+        ref, cur, model_name=model, numeric_columns=numeric, categorical_columns=categorical,
+        reference_label=reference, current_label=current,
+    )
+    evidently = evidently_report(ref[numeric], cur[numeric], numeric_columns=numeric)
+    report.performance["evidently"] = {
+        "engine": evidently.get("engine"),
+        "share_of_drifted_columns": evidently.get("share_drifted"),
+    }
+    payload = report.as_dict()
+    # ``summary`` is what the DataOps gates read; before this existed, drift.json reported zero
+    # shifted columns no matter what the comparison found — the report could never fail.
+    payload["summary"] = {
+        "shifted": [c.column for c in report.shifted],
+        "watching": [c.column for c in report.watching],
+        "columns_tested": len(report.columns),
+        "share_shifted": round(len(report.shifted) / len(report.columns), 4) if report.columns else 0.0,
+    }
+    return payload
+
+
+def markdown_report_text(payload: dict) -> str:
+    """Render the markdown drift page from the same dict that lands in ``drift.json``."""
+    summary = payload.get("summary", {})
+    lines = [
+        f"# Drift — {payload['model']}",
+        "",
+        f"reference `{payload['reference']['label']}` ({payload['reference']['rows']:,} rows) → "
+        f"current `{payload['current']['label']}` ({payload['current']['rows']:,} rows)",
+        "",
+        f"**{len(summary.get('shifted', []))} of {summary.get('columns_tested', 0)} columns shifted** "
+        f"({summary.get('share_shifted', 0):.0%}); threshold for retraining is 25%.",
+        "",
+        "| column | kind | status | statistic |",
+        "|---|---|---|---|",
+    ]
+    for col in payload.get("columns", []):
+        icon = {"shifted": "🔴", "watch": "🟡"}.get(col["status"], "🟢")
+        lines.append(f"| {col['column']} | {col['kind']} | {icon} {col['status']} | {col['statistic']} |")
+    if payload.get("notes"):
+        lines += ["", "## Notes"] + [f"- {note}" for note in payload["notes"]]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI: compare the registered model's reference window with a later window."""
     import argparse
     import json
-
-    import duckdb
 
     from ml import features
     from src.config import get_settings
@@ -385,39 +461,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cfg = get_settings()
-    spec = features.get_spec(args.model)
-    ref_lo, ref_hi = args.reference.split(":")
-    cur_lo, cur_hi = args.current.split(":")
-    conn = duckdb.connect(str(cfg.duckdb_path), read_only=True)
-    try:
-        frame = conn.execute(f"SELECT * FROM main_gold.{spec.table}").fetch_df()
-    finally:
-        conn.close()
-    if "purchase_month" not in frame.columns:
-        print(f"{spec.table} has no purchase_month; drift is defined for time-windowed tables only")
-        return 1
-    ref = frame[(frame.purchase_month >= ref_lo) & (frame.purchase_month <= ref_hi)]
-    cur = frame[(frame.purchase_month >= cur_lo) & (frame.purchase_month <= cur_hi)]
-    numeric = [c for c in spec.numeric_features if c in frame.columns]
-    categorical = [c for c in list(spec.categorical_features) + list(spec.high_cardinality_features) if c in frame.columns]
-    report = compare_frames(
-        ref, cur, model_name=args.model, numeric_columns=numeric, categorical_columns=categorical,
-        reference_label=args.reference, current_label=args.current,
-    )
-    evidently = evidently_report(ref[numeric], cur[numeric], numeric_columns=numeric)
-    report.performance["evidently"] = {
-        "engine": evidently.get("engine"),
-        "share_of_drifted_columns": evidently.get("share_drifted"),
-    }
-    markdown = markdown_report(report)
+    payload = compute_drift(args.model, reference=args.reference, current=args.current)
+    summary = payload["summary"]
+    markdown = markdown_report_text(payload)
     target = Path(args.out) if args.out else cfg.reports_dir / "ml" / args.model / "drift.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(markdown, encoding="utf-8")
-    (target.with_suffix(".json")).write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
+    (target.with_suffix(".json")).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"drift -> {target}")
-    print(f"  shifted: {[c.column for c in report.shifted]}")
-    print(f"  watch  : {[c.column for c in report.watching]}")
-    print(f"  evidently: {evidently.get('engine')} share_drifted={evidently.get('share_drifted')}")
+    print(f"  shifted: {summary['shifted']}")
+    print(f"  watch  : {summary['watching']}")
+    evidently = payload.get("performance", {}).get("evidently", {})
+    print(f"  evidently: {evidently.get('engine')} share_drifted={evidently.get('share_of_drifted_columns')}")
     return 0
 
 

@@ -1,0 +1,44 @@
+=== dataops gate --fail-on warning  (proves a warning can fail the run) ===
+
+
+VERDICT: FAILED — 0 critical, 1 warning, 10 ok, 0 skipped
+exit=1
+
+=== dataops freshness (SLA 30d) ===
+lakehouse : /home/user/Meridian/data/lakehouse/meridian.duckdb
+expected  : 2018-08-31
+ingested  : 2026-12-13T03:42:36Z
+age       : 0.59 days (SLA 30.00)
+VERDICT   : PASS — ingest 0.6 days old (SLA 30d) and gold covers through 2018-08-31
+exit=0
+
+=== dataops freshness --now 2027-06-01 (proves staleness fails) ===
+lakehouse : /home/user/Meridian/data/lakehouse/meridian.duckdb
+expected  : 2018-08-31
+ingested  : 2026-12-13T03:42:36Z
+age       : 169.85 days (SLA 30.00)
+VERDICT   : FAIL — ingest is 169.8 days old, beyond the 30-day SLA
+exit=1
+
+=== dataops retrain (drift-triggered decision) ===
+model      : delivery_risk
+decision   : no_action: drift 22% is below the 25% trigger and the champion is above its floor
+drift      : 7/32 columns shifted (22%); threshold 25%
+exit=0
+
+=== dataops preflight (deployment gate) ===
+✅ lakehouse.present            meridian.duckdb
+✅ gold.queryable               99,441 orders in fact_orders
+✅ genai.guard                  parsed and bounded a test query
+✅ genai.guard.blocks_writes    refused a DROP
+✅ kpi.store                    33 definitions
+✅ model.delivery_risk          out-of-time PR-AUC 0.116 (floor 0.05)
+
+VERDICT: PASS — 6/6 checks
+exit=0
+
+=== dataops preflight with no warehouse (fails closed) ===
+❌ lakehouse.present            missing /tmp/absent/meridian.duckdb
+
+VERDICT: FAIL — 0/1 checks
+exit=1

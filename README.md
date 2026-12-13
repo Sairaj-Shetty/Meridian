@@ -7,13 +7,16 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 5 complete** — five phases shipped and green: bronze ingestion + contracts
-> (Phase 1); the **silver/gold dbt ELT** (Phase 2); the **KPI layer** and BI product (Phase 3); the
-> **ML layer** — late-delivery risk at 0.743 out-of-time ROC with a leakage guard, bias audit and an
-> MLflow promotion gate, plus a churn model reported honestly as not deployable (Phase 4); and
+> **Status: Phase 6 complete** — six phases shipped and green: bronze ingestion + contracts
+> (Phase 1); the **silver/gold dbt ELT** (Phase 2); the **KPI layer** and BI product (Phase 3);
+> the **ML layer** — late-delivery risk at 0.743 out-of-time ROC with a leakage guard, bias audit and an
+> MLflow promotion gate, plus a churn model reported honestly as not deployable (Phase 4);
 > **Ask Meridian** — NL→SQL behind a parsed guard that refuses 14/14 hostile inputs, a 30-question
-> eval reported next to its 2/8 held-out score, an audit ledger, and a governance page (Phase 5).
-> 128 dbt nodes, **191 tests**, all green. The roadmap at the bottom tracks what exists today.
+> eval reported next to its 2/8 held-out score, an audit ledger, and a governance page (Phase 5);
+> and **DataOps** — a five-verb gate CLI whose every check can fail (proven, with the negative runs
+> recorded), scheduled pipeline / drift-triggered retrain / deploy-preflight workflows, and a container
+> stack whose image was **never built here** because there is no Docker daemon — stated, not implied
+> (Phase 6). 140 dbt nodes, **222 tests**, ruff clean. The roadmap at the bottom tracks what exists.
 
 ---
 
@@ -70,7 +73,8 @@ flowchart LR
     subgraph OPS["DataOps"]
         RUNS[("pipeline_runs<br/>run ledger")]
         SUP[("Supabase<br/>sql_queries · model_scores")]
-        CI["GitHub Actions<br/>ci · pipeline · retrain"]
+        GATES["dataops CLI<br/>gate · freshness · preflight"]
+        CI["GitHub Actions<br/>ci · pipeline · retrain · deploy"]
     end
 
     CSV --> HASH --> CONTRACT --> LAND --> BRONZE
@@ -81,7 +85,10 @@ flowchart LR
     LAND -.-> RUNS
     BI -.-> RUNS
     RUNS -.-> SUP
-    CI -.-> INGEST
+    CI --> GATES
+    GATES -.-> GOLD
+    GATES -.-> ML
+    GATES -.-> BI
 ```
 
 **Data flow, layer by layer**
@@ -422,6 +429,66 @@ python -m src.run_pipeline guards                 # 14 attacks, exit 1 on any pa
 scorecard, the CLI answers (including two refusals), the page renders and the test/lint run.
 **36 GenAI tests**; **191** in the suite.
 
+### 3F. Phase 6 results — DataOps, CI/CD and a deployment that can be checked
+
+**The gates are the product.** Five verbs, one CLI, and an exit code that means something:
+`python -m src.dataops {gate, freshness, retrain, preflight, status}`. No workflow file contains a
+shell condition that no test covers.
+
+| gate | question it answers | can it fail? |
+|---|---|---|
+| `bronze.manifest` / `bronze.artefacts` / `bronze.checksums` | are the landed files the ones the manifest and the SHA-256 sidecars describe? | yes — critical |
+| `layer.reconciliation` | do bronze → silver → gold reconcile? (delegates to `src.reconcile`, 25 checks) | yes — critical |
+| `docs.grains` | does every silver and gold relation declare its grain in the catalogue? | yes — warning |
+| `kpi.sweep` | do all 33 KPI definitions execute? **33/33 in 1.1 s** | yes — critical |
+| `model.skill` | is the champion still above its PR-AUC floor? **0.116 vs 0.05** | yes — critical |
+| `model.drift` | how many features shifted? **7/32 (22%)**, below the 25% trigger | yes — warning |
+| `security.secrets` | is a credential-shaped assignment in the tree? | yes — critical |
+
+Current sweep against the real warehouse: **10 ok, 1 warning, 0 critical, 0 skipped**, exit 0.
+`--fail-on warning` makes the same run exit 1, and that is asserted in CI.
+
+**Two real defects were found by making the gates able to fail.** `ml/drift.py` wrote
+`report.as_dict()`, which has no `summary` key — so `drift.json` reported **zero shifted columns no
+matter what the comparison found**, and the drift gate could never warn. `dataops retrain` then read
+that stale file, so a weekly retrain would have concluded "nothing changed" forever. Both now share one
+`compute_drift()`, measured live: **7/32 shifted (22%)**, `no_action` against a 25% trigger. The same
+class of bug — a check that reports green because it cannot see — is why `skipped` is never counted
+as `ok`.
+
+**Workflows** (all four parse, all run commands exercised here):
+
+| workflow | trigger | what it does | what it refuses to do |
+|---|---|---|---|
+| `pipeline.yml` | daily 04:15 UTC + manual | ingest → dbt → gates → freshness → status; uploads evidence; bronze cached between runs | pass with no warehouse — the gate step exits 1 |
+| `retrain.yml` | Mondays 05:30 UTC + manual | live drift → train only above the trigger → **opens a PR** with the reports | never merges, never pushes an alias to `main` |
+| `deploy.yml` | push touching `app/`, `src/`, Docker files | preflight (6 checks) + freshness + headless page render + 11 static deployment-contract checks | call itself a deployment — there is no cloud credential, so it proves a deploy *would* serve |
+| `ci.yml` | every push/PR | ruff, fast suite, **`gate --allow-missing --fail-on warning`**, and a job that asserts `gate`/`preflight`/`freshness` all exit non-zero with no warehouse | swallow a failing gate with `|| true` |
+
+**Containerisation.** One image, two roles: `app` (Streamlit on 8501, non-root, healthcheck =
+`dataops preflight`) and `pipeline` (behind a compose profile, so `docker compose up` does not start a
+batch job). The warehouse is a **bind mount, not baked into the image** — a stale parquet file inside a
+layer is an artefact nobody notices, and the freshness gate exists to make staleness visible.
+
+**The honest gap.** There is no Docker daemon in the environment this was built in, so **the image has
+never been built** — the Dockerfile and compose file are validated by YAML parse and by eleven static
+contract checks, and that is all that is claimed. The cron triggers have not fired from a branch
+either; what is proven is that every command they run was executed and its exit code asserted
+(`reports/acceptance/phase6/`). Local/cloud run paths:
+
+```bash
+python -m src.dataops gate --fail-on warning      # fails on the 22% drift warning, by design
+python -m src.dataops freshness                    # PASS, 0.6 days against a 30-day SLA
+python -m src.dataops retrain --model delivery_risk  # no_action (below trigger), exit 0
+python -m src.dataops preflight                    # 6/6 — the same check Docker runs as its healthcheck
+docker compose up -d                               # app on :8501            (not exercised here: no daemon)
+docker compose --profile pipeline run --rm pipeline  # ingest → dbt → gates → freshness
+```
+
+**Acceptance evidence:** `reports/acceptance/phase6/` — the full sweep, the negative runs (warning
+fails, stale fails, absent warehouse fails), the deployment contract and the workflow parse.
+**30 DataOps tests**; **222** in the suite; ruff clean.
+
 ## 4. Run it
 
 ```bash
@@ -463,7 +530,19 @@ python -m src.run_pipeline ask-eval --set both     # golden + held-out scorecard
 .venv/bin/python -m ml.drift delivery_risk
 .venv/bin/python -m pytest tests/test_ml.py -q       # 30 ML acceptance tests
 
-# 5) inspect
+# 7) the DataOps layer (Phase 6): gates, freshness, retrain decision, deploy preflight
+python -m src.dataops gate --fail-on warning     # every gate + a non-zero exit when one fails
+python -m src.dataops freshness                  # is the rebuild inside its 30-day SLA?
+python -m src.dataops retrain --model delivery_risk   # drift-triggered; prints no_action when it agrees
+python -m src.dataops preflight                  # 6 checks a deployment must pass before it is served
+python -m src.dataops status                     # one screen: last ingest, gates, freshness, aliases
+.venv/bin/python -m pytest tests/test_dataops.py -q   # 30 DataOps acceptance tests
+
+# 8) containerise / schedule (see §3F for what is and is not exercised here)
+docker compose up -d                             # Streamlit on :8501, warehouse bind-mounted
+docker compose --profile pipeline run --rm pipeline   # ingest -> dbt -> gates -> freshness
+
+# 9) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest
 cat reports/reconciliation.md                    # bronze -> silver -> gold, row by row
 cat docs/data_dictionary.md                      # every gold column, its grain and consumers
@@ -507,11 +586,13 @@ meridian/
 ├── ml/                features, train (MLflow + registry), evaluate, bias_audit, drift, predict
 ├── genai/             Phase 5 — catalog, sql_guard, providers, agent, ledger, evaluate
 ├── app/               Streamlit: ui.py (shared) + 7 pages: BI, Models, Ask Meridian, Governance
-├── tests/             191 tests: contracts, idempotency, dbt, star schema, KPIs, BI, ML, GenAI
+├── tests/             222 tests: contracts, idempotency, dbt, star schema, KPIs, BI, ML, GenAI, DataOps
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql: sql_queries, feedback, model_scores, pipeline_runs + RLS
-└── .github/workflows/ ci.yml (ruff + pytest), pipeline.yml, retrain.yml
+├── Dockerfile         one image, two roles (app / pipeline), non-root, preflight healthcheck
+├── docker-compose.yml app on :8501 + `--profile pipeline` batch run, warehouse bind-mounted
+└── .github/workflows/ ci.yml (ruff + pytest + gate contract), pipeline.yml (cron), retrain.yml (drift), deploy.yml (preflight)
 ```
 
 ---
@@ -594,6 +675,16 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 * **PII masking is a design, not yet code** (0009): bronze keeps zip prefixes, silver will keep only
   region.
 * **Contracts describe this snapshot.** They will need review if Olist republishes the export.
+* **The Docker image has never been built in this environment** — there is no Docker daemon here. The
+  Dockerfile and compose file are validated by parsing and by eleven static contract checks; no build
+  or `docker compose up` is claimed. The GitHub cron schedules are likewise committed but unfired from
+  a branch; their steps and exit codes are exercised locally and in CI.
+* **No cloud deployment has been performed.** `deploy.yml` proves a deploy *would* serve (preflight,
+  freshness, headless page render); Streamlit Community Cloud needs a repository connection that
+  cannot be made from here, and nothing in the workflow pretends otherwise.
+* **Freshness is measured against a static snapshot, not wall-clock data.** The 30-day SLA guards the
+  *rebuild*, not a live feed: the source ends 2018-08-31 by definition, so "old data" and "stale
+  build" are different questions and the gate answers the second one.
 
 ---
 
@@ -606,7 +697,7 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 | **3** | KPI layer (`kpi_definitions.yaml`) + Streamlit dashboards with storytelling callouts, filters, CSV export | **done** |
 | **4** | ML: late-delivery classifier + churn propensity from gold features, MLflow registry, bias audit, PSI/Evidently drift, model page | **done** |
 | **5** | Ask Meridian (NL→SQL behind a parsed guard + audit ledger + 30-question eval), governance page, cloud mapping | **done** |
-| 6 | DataOps workflows (with recorded success *and* deliberate quality-gate failure), docker-compose (MinIO/Metabase/MLflow), Streamlit Cloud deploy, this README as product spec | planned |
+| **6** | DataOps CLI (`gate`/`freshness`/`retrain`/`preflight`/`status`), scheduled pipeline + drift-triggered retrain + deploy-preflight workflows, Dockerfile/compose (app + pipeline profile), README as product spec | **done** |
 
 ---
 

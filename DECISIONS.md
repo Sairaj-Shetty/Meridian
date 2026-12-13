@@ -677,3 +677,98 @@ are surrogate keys rather than contactable identities, and may be group keys.
 **Consequences.** The distinction is the one GDPR itself draws, and it is stated in code with the
 reason attached so the next person does not "fix" it. PII columns (zip prefixes, city, coordinate
 samples) remain blocked outright — a seller *name* is not a seller *address*.
+
+---
+
+## 0034 — The gates are the product; every one of them must be able to fail
+
+**Status:** Accepted — implemented in `src/dataops_core.py`, `src/dataops.py`
+
+**Context.** A pipeline that runs on a schedule and prints "OK" every night is indistinguishable from
+one that is broken and printing "OK" every night. The Phase-6 requirement was blunt: a workflow gate
+that cannot fail is not a gate.
+
+**Decision.**
+
+1. **One CLI, five verbs** (`gate`, `freshness`, `retrain`, `preflight`, `status`) so no workflow file
+   has to inline a shell condition nobody tests. Exit code 0/1 is the API.
+2. **Severity is explicit, and the verdict is `worst >= fail_on`.** `skipped` is *not* `ok`: an
+   artefact that was missing is reported as skipped and never counted as a pass. A report that reads
+   green because the check could not run is worse than no report.
+3. **`--allow-missing` is opt-in and used in exactly one place** — the bare-checkout CI job, where no
+   warehouse exists by design. The scheduled pipeline, the retrain job and the deploy preflight never
+   pass it, so "there is no data" fails those runs. Verified: `gate`, `preflight` and `freshness` all
+   exit 1 against a nonexistent warehouse (`reports/acceptance/phase6/03_status_and_deploy.txt`).
+
+**Consequences.** Two real defects surfaced only because the gates were made to be able to fail.
+(a) `ml/drift.py` wrote `report.as_dict()`, which had no `summary` key, so `drift.json` reported
+**zero shifted columns regardless of what the comparison found** — the drift gate could never warn.
+(b) `dataops retrain` read that stale file instead of measuring, so a weekly retrain would have said
+"nothing changed" forever. Both now share one `compute_drift()` and the live measurement reports
+**7/32 columns shifted (22%)** against the 25% trigger — a warning, and the honest one.
+
+---
+
+## 0035 — Reconciliation is delegated, never re-derived
+
+**Status:** Accepted — implemented in `src/dataops_core._gate_reconciliation`
+
+**Context.** The first version of the gate re-implemented the layer invariants inline (grand-total
+bronze rows vs silver rows vs gold rows) and produced a critical finding: 98,666 order-item rows
+should have become 99,441 gold orders. It is not a defect — 775 orders genuinely have no line items,
+which is why `orders_without_items` exists as its own KPI. The gate was confidently wrong about a
+documented, visible fact.
+
+**Decision.** The gate calls `src.reconcile.build_report(conn, run_id)` and reports *its* verdict —
+25/25 layer checks. Where a rule already exists and is tested, the gate's job is to run it, not to
+restate it in a second dialect.
+
+**Consequences.** One source of truth for the invariants. When the rule changes, the gate changes with
+it instead of drifting into a second, subtly different opinion.
+
+---
+
+## 0036 — Deployment is proven by a preflight, not by a screenshot
+
+**Status:** Accepted — implemented in `src/dataops.preflight`, `Dockerfile`, `docker-compose.yml`,
+`.github/workflows/deploy.yml`
+
+**Context.** "It's deployed" is not verifiable from a repository, and a screenshot of a Streamlit page
+is not evidence. What *is* verifiable is whether the thing to be deployed has something correct to
+serve.
+
+**Decision.**
+
+1. `dataops preflight` runs six checks offline: warehouse present, gold queryable, the SQL guard parses
+   a query, the guard refuses `DROP`, all 33 KPI definitions load, the champion clears its PR-AUC floor.
+   It is also the Docker `HEALTHCHECK` — a container that is up but cannot read the warehouse is
+   unhealthy, not healthy-with-blank-pages.
+2. **Eleven static deployment-contract checks** run in the deploy workflow and are recorded verbatim
+   (bind address, headless, port agreement, non-root user, runtime-only requirements, the warehouse
+   bind-mounted rather than baked into the image, no committed `secrets.toml`).
+3. **No Docker daemon exists in this environment.** So the image is *not* claimed to build: the
+   Dockerfile and compose file are validated by parsing and by the static contract, and the README and
+   the acceptance log say exactly that. Anything stronger would be an unexercised claim.
+
+**Consequences.** The deploy workflow gates a merge to `main` on the app having data it can serve, and
+the honest gap — "the image has never been built here" — is written down where a reviewer will read it.
+
+---
+
+## 0037 — Scheduled retraining is drift-triggered and never self-merging
+
+**Status:** Accepted — implemented in `src/dataops.retrain`, `.github/workflows/retrain.yml`
+
+**Context.** Two failure modes are common and opposite. A retrain on a calendar re-fits the model
+because the date changed, so the model silently moves under the business. A retrain that requires a
+human to remember it does not happen during the incident that needs it.
+
+**Decision.** Measure drift live; train only when the shifted-column share crosses the trigger
+(default 25%) or the champion has fallen below `MIN_DEPLOYABLE_PR_AUC`. Below the trigger the run
+returns `no_action` and says so — a green weekly run means "we looked and nothing needed to change".
+When a candidate *is* trained, the workflow opens a pull request with the refreshed reports; it never
+merges and never pushes an alias change to `main`.
+
+**Consequences.** Current state is a `no_action`: 22% drift, champion PR-AUC 0.116 against a 0.05
+floor. `--force` and `--drift-threshold` exist for the human who wants to override; the default path
+does not need one.
