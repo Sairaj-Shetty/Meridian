@@ -7,6 +7,7 @@ constraint worth knowing: one writer or many readers, never both).
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 
 import duckdb
@@ -34,8 +35,8 @@ def _counts() -> dict[str, int]:
 def test_running_dbt_twice_does_not_duplicate_rows() -> None:
     if not DB.is_file():
         pytest.skip("lakehouse not built — run `python -m src.run_pipeline dbt`")
-    dbt = REPO_ROOT / ".venv" / "bin" / "dbt"
-    if not dbt.is_file():
+    dbt = shutil.which("dbt")
+    if not dbt:
         pytest.skip("dbt executable not found (use the project virtualenv)")
     project = REPO_ROOT / "dbt_project"
     try:
@@ -61,8 +62,8 @@ def test_full_refresh_reproduces_identical_row_counts() -> None:
     """A --full-refresh must land on exactly the same rows: no drift, no duplicates."""
     if not DB.is_file():
         pytest.skip("lakehouse not built")
-    dbt = REPO_ROOT / ".venv" / "bin" / "dbt"
-    if not dbt.is_file():
+    dbt = shutil.which("dbt")
+    if not dbt:
         pytest.skip("dbt executable not found")
     project = REPO_ROOT / "dbt_project"
     before = _counts()
