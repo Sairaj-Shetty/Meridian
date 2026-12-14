@@ -772,3 +772,98 @@ merges and never pushes an alias change to `main`.
 **Consequences.** Current state is a `no_action`: 22% drift, champion PR-AUC 0.116 against a 0.05
 floor. `--force` and `--drift-threshold` exist for the human who wants to override; the default path
 does not need one.
+
+---
+
+## 0038 — One DuckDB file per workspace, and the connection is hardened on top of it
+
+**Status:** Accepted — implemented in `platform_core/workspace.py`, `platform_core/registry.py`
+
+**Context.** Multi-tenancy has one decision that cannot be retrofitted: where the boundary lives. The
+tempting option is one database with a schema per tenant, because it makes a per-tenant *file* look
+wasteful. But then isolation becomes a property of every query path — the app, the KPI layer, the
+assistant, the CLI, and every onboarding path written later — and one forgotten `SET search_path` is a
+cross-company data leak.
+
+**Decision.** One workspace = one directory = one `warehouse.duckdb`. The demo workspace is an
+*external* registration pointing at the existing `data/lakehouse/meridian.duckdb`, so Phase 7 adds no
+migration and no pipeline change.
+
+**What measurement changed.** The separately-stored file was assumed to be the whole boundary. It is
+not. On DuckDB 1.1.3 a **read-only** connection to workspace A can run
+`ATTACH '<B>/warehouse.duckdb' AS other` and then read B's tables, and `read_csv_auto`/`read_parquet`
+read any path the process can read. That was found by writing the attack before trusting the design
+(`tests/test_tenant_isolation.py::test_attach_of_another_workspace_is_blocked_by_the_connection`).
+Every analytics connection therefore sets `enable_external_access = false`, which turns `ATTACH` into
+a `PermissionException` and disables file scanning while leaving ordinary SELECTs untouched. If the
+setting cannot be applied, the connection is refused rather than opened unsafe.
+
+**Consequences.** No cross-tenant joins (a product requirement, not a limitation). Two walls instead of
+one, and the guard is the wall a user *sees*: it refuses the foreign table by name before the
+connection ever executes anything.
+
+---
+
+## 0039 — The SQL guard takes its allow-list as a value, and Olist becomes its first client
+
+**Status:** Accepted — implemented in `platform_core/schema_view.py`, `genai/sql_guard.py`
+
+**Context.** The guard imported four module-level constants — allowed tables, person identifiers, PII
+columns, allowed schemas. Correct for one tenant; unsafe for two. Every workspace in one process would
+have shared a single allow-list, so a query naming another company's table would have *passed* the
+guard, and a PII column the constants had never heard of would not have been blocked at all.
+
+**Decision.** A `SchemaView` is built per workspace and passed explicitly. Two properties are tested:
+**parity** (`SchemaView.olist_demo()` reproduces the old constants exactly, so behaviour is unchanged)
+and **non-transferability** (a view built for A refuses a table that exists only in B). Legacy call
+sites that still pass a `Catalog` are converted through an adapter that *intersects* the introspected
+tables with the reviewed list, so passing the wrong catalogue cannot widen the surface.
+
+**Consequences.** The 14-case hostile corpus still passes, the 37 GenAI tests are untouched, and a new
+workspace gets a view built from its own catalogue. The guard is now the second wall behind the file,
+not the only one — which is what makes "isolation" a claim that survives a bug in the first.
+
+---
+
+## 0040 — Local PBKDF2 authentication now, behind the interface OIDC will implement
+
+**Status:** Accepted — implemented in `platform_core/security/auth.py`, `app/auth_ui.py`
+
+**Context.** Two honest options: bump Streamlit to ≥1.42 for real OIDC (`st.login`), or build a local
+provider now. The bump touches every page and the AppTest suite; the local provider defers that work
+without weakening the *authorisation* model, which is what actually protects customer data.
+
+**Decision.** `LocalAuth` implements an `AuthProvider` protocol: PBKDF2-HMAC-SHA256 at 600,000
+iterations with a per-user salt, constant-time verification, transparent re-hash on login when the
+cost rises, a `0600` JSON user store, 256-bit session tokens of which only a SHA-256 digest is stored,
+an 8-hour absolute TTL plus a 45-minute idle timeout, and per-username *and* per-client lockout.
+
+**Explicitly not provided, and stated in the README:** OIDC/SSO, MFA, password reset by email,
+cross-process lockout, distributed sessions, secret rotation, or protection against an attacker who
+already has read access to the user file. This is an initial implementation, not an enterprise identity
+solution.
+
+**Consequences.** `MERIDIAN_AUTH=local` turns the gate on; the default is `off` and grants only the
+public demo dataset. The default is a documented risk, not a hidden one: a deployment serving company
+data must set it, and `python -m platform_core doctor` prints a warning while it is off.
+
+---
+
+## 0041 — Authorisation is enforced at the boundary, not in the UI
+
+**Status:** Accepted — implemented in `platform_core/session.py`, `platform_core/security/rbac.py`
+
+**Context.** Hiding a button is presentation. If the only check is in Streamlit, then a saved query, a
+CLI call or a future API endpoint bypasses it — and "we hid the link" is not an answer to an auditor.
+
+**Decision.** Every analytics path goes through `open_session`, which resolves the workspace, checks
+the role and workspace assignment, records the decision (including refusals) in an append-only JSONL
+audit log, and *then* returns a read-only connection bound to that workspace. `run_guarded` wraps the
+validate-then-execute pair so Ask Meridian, the KPI layer and the CLI cannot open a connection without
+authorising first. The audit log records a query *fingerprint* and the tables touched — never row data
+and never the SQL text, because a second copy of a customer's data with different retention rules is
+its own incident.
+
+**Consequences.** Three roles (`owner`, `analyst`, `viewer`) with an explicit action matrix, tested
+both ways. A refusal is as visible as a success in the log, which is what makes the log useful during
+an incident.

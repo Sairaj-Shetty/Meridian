@@ -7,16 +7,14 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 6 complete** — six phases shipped and green: bronze ingestion + contracts
-> (Phase 1); the **silver/gold dbt ELT** (Phase 2); the **KPI layer** and BI product (Phase 3);
-> the **ML layer** — late-delivery risk at 0.743 out-of-time ROC with a leakage guard, bias audit and an
-> MLflow promotion gate, plus a churn model reported honestly as not deployable (Phase 4);
-> **Ask Meridian** — NL→SQL behind a parsed guard that refuses 14/14 hostile inputs, a 30-question
-> eval reported next to its 2/8 held-out score, an audit ledger, and a governance page (Phase 5);
-> and **DataOps** — a five-verb gate CLI whose every check can fail (proven, with the negative runs
-> recorded), scheduled pipeline / drift-triggered retrain / deploy-preflight workflows, and a container
-> stack whose image was **never built here** because there is no Docker daemon — stated, not implied
-> (Phase 6). 140 dbt nodes, **223 tests**, ruff clean. The roadmap at the bottom tracks what exists.
+> **Status: Phase 7 complete** — the platform foundation is in. Six phases of single-tenant product
+> (ingestion, dbt ELT, 33 KPIs, ML with a leakage guard, Ask Meridian behind a parsed SQL guard, and a
+> DataOps CLI whose gates can fail) now sit on a **multi-workspace layer**: one DuckDB file per
+> company, per-workspace SQL allow-lists, local PBKDF2 authentication with RBAC and an audit log, and a
+> 9-probe cross-tenant test that exits non-zero on any leak. Olist is the first client of that layer —
+> `olist-demo` — with its pipeline, numbers and tests unchanged. 140 dbt nodes, **321 tests** (the
+> original 225 untouched, plus 96 new platform tests), ruff clean. The roadmap at the bottom tracks
+> what exists and what does not.
 
 ---
 
@@ -427,7 +425,7 @@ python -m src.run_pipeline guards                 # 14 attacks, exit 1 on any pa
 
 **Acceptance evidence:** `reports/acceptance/phase5/` — the guard corpus, the goldens + held-out
 scorecard, the CLI answers (including two refusals), the page renders and the test/lint run.
-**36 GenAI tests**; **191** in the suite.
+**37 GenAI tests**; **321** in the suite (Phase 7).
 
 ### 3F. Phase 6 results — DataOps, CI/CD and a deployment that can be checked
 
@@ -489,6 +487,67 @@ docker compose --profile pipeline run --rm pipeline  # ingest → dbt → gates 
 fails, stale fails, absent warehouse fails), the deployment contract and the workflow parse.
 **31 DataOps tests**; **223** in the suite; ruff clean.
 
+### 3G. Phase 7 results — workspaces, isolation and an initial login
+
+**The platform layer exists, and the demo is its first client.** `olist-demo` is a registered
+workspace whose warehouse is the *existing* lakehouse file, so Phase 7 adds a multi-tenant foundation
+without moving a byte of Olist data, retraining a model or touching a dbt model.
+
+| piece | what it does | where |
+|---|---|---|
+| **Workspaces** | one company = one directory = one `warehouse.duckdb`; slug validation, containment, atomic creation | `platform_core/workspace.py`, `registry.py` |
+| **SchemaView** | the per-workspace allow-list the guard and KPI layer consume, replacing global constants | `platform_core/schema_view.py` |
+| **Auth (initial)** | PBKDF2 at 600k rounds, salted, constant-time, `0600` store, hashed session tokens, TTL + idle timeout, per-user and per-client lockout | `platform_core/security/auth.py` |
+| **RBAC** | `owner` / `analyst` / `viewer` × an explicit action matrix, checked at the boundary | `platform_core/security/rbac.py` |
+| **Session boundary** | resolve → authorise → audit → read-only connection to that workspace only | `platform_core/session.py` |
+| **Audit log** | append-only JSONL; refusals recorded with the same weight as successes; query *fingerprints*, never row data or SQL text | `platform_core/security/audit.py` |
+| **CLI** | `workspaces`, `create`, `add-user`, `users`, `audit`, `doctor`, and `isolation` | `platform_core/cli.py` |
+
+**Isolation is proven, not asserted.** `python -m platform_core isolation` builds two throwaway
+workspaces and attempts nine crossings, exiting non-zero if any succeeds:
+
+```
+PASS  beta's table on alpha's connection        blocked  CatalogException
+PASS  ATTACH beta's file                        blocked  PermissionException
+PASS  file scan of beta's warehouse             blocked  PermissionException
+PASS  guard: SELECT from beta's table           blocked  GuardError (unknown_relation)
+PASS  guard: SELECT beta's column               blocked  GuardError (unknown_column)
+PASS  guard: three-part name into another db    blocked  GuardError (schema)
+PASS  alpha's own table still readable          allowed  (positive control)
+PASS  path traversal slug                       blocked  WorkspaceError
+PASS  absolute path slug                        blocked  WorkspaceError
+VERDICT: PASS — 9/9
+```
+
+`tests/test_tenant_isolation.py` repeats every one of those against **two real, structurally different
+datasets** — a 1,000-row supermarket chain (`Branch`, `Product line`, `Total`, `Gross income`) and a
+7,043-row telecom churn table (`customerID`, `Contract`, `MonthlyCharges`) — plus the Ask Meridian path,
+the RBAC path and the audit log, 39 tests in total.
+
+**A design assumption that measurement killed.** "One file per workspace" was assumed to *be* the
+boundary. It is not: on DuckDB 1.1.3 a read-only connection can `ATTACH` another workspace's file and
+read its tables. The attack was written before the design was trusted, the hole was found, and every
+analytics connection now sets `enable_external_access = false`, which blocks `ATTACH` and file scanning
+while leaving ordinary queries untouched. Two walls, one of them the guard users see.
+
+**A number this repository previously got wrong.** Earlier phases quoted "7,386,050.80 GMV / 99,421
+orders" as the Olist headline. Both halves were wrong, in opposite directions: 7,386,050.80 is GMV for
+**calendar 2018** (it comes from the Phase-5 golden question "What was GMV in 2018?"), while the KPI
+store's default window (`2016-09-01 .. 2018-08-31`) returns **13,591,498.70**; and 99,421 is the
+whole-table order count, while the default window contains **99,420** (the `date_to` bound is
+exclusive). `tests/test_platform.py::test_olist_parity_gmv_and_orders` now pins the *definition*,
+comparing the KPI store's own result with an independent recomputation, and asserts all four figures.
+
+**What is deliberately not claimed.** Authentication is an **initial local implementation**, not an
+enterprise identity solution: no OIDC/SSO, MFA, email password reset, cross-process lockout,
+distributed sessions or secret rotation. `MERIDIAN_AUTH=local` enables the gate; the default is `off`
+and grants only the public demo dataset — a documented risk, printed by `python -m platform_core
+doctor` on every run while it is off. A deployment serving company data must set it. Upload, profiling,
+generated KPIs and universal chat are Phase 8–10 and do not exist yet.
+
+**Acceptance evidence:** `reports/acceptance/phase7/` — the 9-probe run, the workspace listing, the
+platform health screen, and the full regression results.
+
 ## 4. Run it
 
 ```bash
@@ -542,7 +601,15 @@ python -m src.dataops status                     # one screen: last ingest, gate
 docker compose up -d                             # Streamlit on :8501, warehouse bind-mounted
 docker compose --profile pipeline run --rm pipeline   # ingest -> dbt -> gates -> freshness
 
-# 9) inspect
+# 9) the platform layer (Phase 7): workspaces, users, isolation
+python -m platform_core workspaces               # olist-demo is the default landing workspace
+python -m platform_core isolation                # 9 cross-tenant probes; exit 1 on any leak
+python -m platform_core create acme-retail --name "Acme Retail"
+MERIDIAN_AUTH=local python -m platform_core add-user analyst-a --workspace acme-retail --role analyst
+MERIDIAN_AUTH=local .venv/bin/streamlit run app/streamlit_app.py   # now requires a login
+.venv/bin/python -m pytest tests/test_tenant_isolation.py tests/test_auth.py tests/test_platform.py -q
+
+# 10) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest
 cat reports/reconciliation.md                    # bronze -> silver -> gold, row by row
 cat docs/data_dictionary.md                      # every gold column, its grain and consumers
@@ -590,6 +657,7 @@ meridian/
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql: sql_queries, feedback, model_scores, pipeline_runs + RLS
+├── platform_core/     Phase 7 — workspace isolation, schema views, auth/RBAC/audit, CLI
 ├── Dockerfile         one image, two roles (app / pipeline), non-root, preflight healthcheck
 ├── docker-compose.yml app on :8501 + `--profile pipeline` batch run, warehouse bind-mounted
 └── .github/workflows/ ci.yml (ruff + pytest + gate contract), pipeline.yml (cron), retrain.yml (drift), deploy.yml (preflight)
@@ -679,6 +747,17 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
   Dockerfile and compose file are validated by parsing and by eleven static contract checks; no build
   or `docker compose up` is claimed. The GitHub cron schedules are likewise committed but unfired from
   a branch; their steps and exit codes are exercised locally and in CI.
+* **Authentication is an initial local implementation, not enterprise identity.** PBKDF2 (600k
+  rounds), hashed session tokens, TTL and idle timeout, per-user and per-client lockout are
+  implemented and tested. Missing on purpose: OIDC/SSO, MFA, email password reset, distributed
+  sessions, cross-process lockout, secret rotation. `MERIDIAN_AUTH=off` is the default and exposes the
+  public demo workspace only — set `MERIDIAN_AUTH=local` before serving any company's data.
+* **Isolation is verified for the paths that exist today** — the guard, `run_guarded`, Ask Meridian,
+  RBAC and the file boundary, against two real datasets. Upload, export and report paths do not exist
+  yet, so they are not yet covered; each arrives in Phase 8–12 with its own crossing tests.
+* **Uploaded data is not yet versioned or profiled**, because upload does not exist. Phase 8 adds
+  intake, profiling, PII classification and dataset versioning; the `SchemaView` hook for
+  classification-over-enumeration is already in place.
 * **No cloud deployment has been performed.** `deploy.yml` proves a deploy *would* serve (preflight,
   freshness, headless page render); Streamlit Community Cloud needs a repository connection that
   cannot be made from here, and nothing in the workflow pretends otherwise.
@@ -698,6 +777,8 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 | **4** | ML: late-delivery classifier + churn propensity from gold features, MLflow registry, bias audit, PSI/Evidently drift, model page | **done** |
 | **5** | Ask Meridian (NL→SQL behind a parsed guard + audit ledger + 30-question eval), governance page, cloud mapping | **done** |
 | **6** | DataOps CLI (`gate`/`freshness`/`retrain`/`preflight`/`status`), scheduled pipeline + drift-triggered retrain + deploy-preflight workflows, Dockerfile/compose (app + pipeline profile), README as product spec | **done** |
+| **7** | multi-workspace platform: per-workspace DuckDB files, `SchemaView` allow-lists, local PBKDF2 auth + RBAC + audit log, session boundary, cross-tenant probe CLI | **done** |
+| 8 | data onboarding: CSV/Excel intake, profiling, quality score, PII classification, relationship inference, confirmations, dataset versioning | planned |
 
 ---
 

@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import ui  # noqa: E402
+from app import auth_ui, ui, workspace_ui  # noqa: E402
 from src import kpi  # noqa: E402
 
 st.set_page_config(
@@ -42,22 +42,35 @@ st.set_page_config(
 
 
 def _lakehouse_status() -> None:
-    path = ui.db_path()
-    if not path.is_file():
-        st.error(
-            "**No lakehouse found.** Meridian reads a local DuckDB file built from the Olist data.\n\n"
-            "```bash\npython -m src.run_pipeline ingest\npython -m src.run_pipeline dbt\n```\n\n"
-            f"Expected at `{path}`."
-        )
-        st.stop()
+    """Explain the missing *demo* warehouse, without blocking a deployment that has only uploads.
+
+    Scoped to the demo workspace on purpose: a company running on uploaded data has no
+    ``meridian.duckdb``, so a hard stop here would be wrong. The selected workspace's own availability
+    is enforced by the session boundary, which fails with a message naming the workspace.
+    """
+    if ui.db_path().is_file() or auth_ui.auth_mode() == "local":
+        return
+    st.error(
+        "**No lakehouse found.** Meridian reads a local DuckDB file built from the Olist data.\n\n"
+        "```bash\npython -m src.run_pipeline ingest\npython -m src.run_pipeline dbt\n```\n\n"
+        f"Expected at `{ui.db_path()}`."
+    )
+    st.stop()
 
 
 def main() -> None:
     """Landing page: what the platform is, and the state of the data behind it."""
+    user = auth_ui.current_user()
+    auth_ui.ensure_demo_user()
     _lakehouse_status()
+    workspace = workspace_ui.render_selector(user)
+    auth_ui.logout_button()
 
     st.title("Meridian")
-    st.caption("Retail Data & AI Platform · Olist Brazilian e-commerce · 2016-09 → 2018-10")
+    if workspace == "olist-demo":
+        st.caption("Data Intelligence Platform · workspace `olist-demo` · Olist Brazilian e-commerce 2016-09 → 2018-10")
+    else:
+        st.caption(f"Data Intelligence Platform · workspace `{workspace}`")
 
     left, right = st.columns([3, 2])
     with left:

@@ -1,0 +1,38 @@
+=== 1. the reproducible cross-tenant probe (2026-12-14T06:00:03Z) ===
+building two disposable workspaces with different data…
+
+alpha: /tmp/meridian-isolation-_fh95640/workspaces/alpha-retail/warehouse.duckdb
+beta : /tmp/meridian-isolation-_fh95640/workspaces/beta-telecom/warehouse.duckdb
+
+probes (each must be refused):
+  PASS  beta's table on alpha's connection: blocked (CatalogException: Catalog Error: Table with name churn does not exist!
+Did you mean "information_s)
+  PASS  ATTACH beta's file: blocked (PermissionException: Permission Error: Attaching on-disk databases is disabled through configuration)
+  PASS  file scan of beta's warehouse: blocked (PermissionException: Permission Error: Scanning read_parquet files is disabled through configuration)
+  PASS  guard: SELECT from beta's table: blocked (GuardError: I do not have a table called `churn` in this workspace. Askable tables: sales.)
+  PASS  guard: SELECT beta's column: blocked (GuardError: I do not have `MonthlyCharges`. Ask about a column that exists, or say what you )
+  PASS  guard: three-part name into another database: blocked (GuardError: I can only read this workspace — `beta.main_gold.churn` points at another databa)
+  PASS  alpha's own table still readable: allowed as expected (1,)
+  PASS  path traversal slug: blocked (WorkspaceError: Workspace names use lowercase letters, digits and single hyphens, and must start)
+  PASS  absolute path slug: blocked (WorkspaceError: Workspace names use lowercase letters, digits and single hyphens, and must start)
+
+VERDICT: PASS — 9/9 probes behaved as security requires
+exit=0
+
+=== 2. workspace listing (the demo is the default landing workspace) ===
+workspace              kind      tables       rows     size  path
+olist-demo *           builtin       11    516,202    88.6M  /home/user/Meridian/data/lakehouse/meridian.duckdb
+
+* default landing workspace
+
+=== 3. platform health ===
+workspaces root : /home/user/Meridian/data/workspaces
+workspaces      : 1 (olist-demo)
+auth mode       : off
+auth state      : /home/user/Meridian/data/auth (exists)
+users           : 0
+audit log       : /home/user/Meridian/data/audit/audit.jsonl {'allow': 26}
+session TTL     : 28800s
+
+⚠  MERIDIAN_AUTH=off: the demo workspace is open. Set MERIDIAN_AUTH=local before serving
+   any company's data (see README limitations).

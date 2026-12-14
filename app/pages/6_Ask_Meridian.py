@@ -52,7 +52,14 @@ def _session(provider_name: str) -> agent.AskMeridian:
     """One assistant per provider, cached so the catalogue is not rebuilt on every keystroke."""
     connection = _conn()
     provider = providers.get_provider(offline=(provider_name == "offline"))
-    return agent.AskMeridian.from_connection(connection, provider=provider, record=True)
+    # Phase 7: bind the assistant to the selected workspace's allow-list. A connection opened here is
+    # already authorised; the view is what tells the guard *what* may be named.
+    from platform_core.schema_view import SchemaView
+
+    view = SchemaView.olist_demo(connection)
+    return agent.AskMeridian.from_connection(
+        connection, provider=provider, record=True, schema_view=view
+    )
 
 
 def _provider_label() -> tuple[str, str]:

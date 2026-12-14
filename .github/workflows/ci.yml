@@ -48,6 +48,41 @@ jobs:
           MERIDIAN_LOGS_DIR: ${{ github.workspace }}/logs
         run: pytest -q -m "not lakehouse and not slow"
 
+  # Phase 7 gate: the platform layer's security claims, on every push.
+  # `isolation` is a probe that exits non-zero if any of its nine crossings succeeds, so this step
+  # fails on a regression rather than printing a reassuring table. It needs no warehouse: it builds
+  # two disposable workspaces in a temp directory.
+  platform-security:
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Lets the isolation tests fetch their two public fixtures from the GitHub API without
+      # hitting the anonymous rate limit. They fall back to the `gh` CLI if HTTPS is blocked.
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Cross-tenant probe (fails on any successful crossing)
+        run: python -m platform_core isolation
+
+      - name: Workspace, isolation, auth and CLI tests
+        run: pytest -q tests/test_platform.py tests/test_auth.py tests/test_platform_cli.py
+
+      # The isolation suite needs two real datasets from github.com. It self-skips (with a reason) when
+      # it cannot fetch them; `-rs` prints that reason in the log so a skip is visible, never silent.
+      - name: Cross-tenant isolation against two real datasets
+        run: pytest -q -rs tests/test_tenant_isolation.py
+
   # Phase 6 gate: the repository-level DataOps checks must run on a bare checkout. No warehouse
   # exists here, so `--allow-missing` turns "no lakehouse" (and an absent bronze layer) into
   # *skipped* — while the secret scan still runs and still fails the job when it finds a credential.
@@ -95,7 +130,7 @@ jobs:
   # Full medallion build on real data. Requires the Olist CSVs as repo secrets (Kaggle licence
   # forbids committing them) and MERIDIAN_RUN_E2E=true, otherwise it self-skips with a message.
   bronze-silver-gold-e2e:
-    needs: [lint-and-test, dataops-gates]
+    needs: [lint-and-test, dataops-gates, platform-security]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     if: ${{ vars.MERIDIAN_RUN_E2E == 'true' }}

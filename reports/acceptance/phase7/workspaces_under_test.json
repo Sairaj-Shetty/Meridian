@@ -1,0 +1,32 @@
+{
+  "alpha": {
+    "workspace": "alpha-retail",
+    "warehouse": "alpha-retail/warehouse.duckdb",
+    "tables": {
+      "sales": 1000
+    },
+    "columns": [
+      "Invoice ID",
+      "Branch",
+      "City",
+      "Customer type",
+      "Gender",
+      "Product line"
+    ]
+  },
+  "beta": {
+    "workspace": "beta-telecom",
+    "warehouse": "beta-telecom/warehouse.duckdb",
+    "tables": {
+      "customers_churn": 7043
+    },
+    "columns": [
+      "customerID",
+      "gender",
+      "SeniorCitizen",
+      "Partner",
+      "Dependents",
+      "tenure"
+    ]
+  }
+}
