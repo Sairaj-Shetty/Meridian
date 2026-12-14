@@ -482,3 +482,38 @@ def test_ask_page_still_works_after_the_governance_page() -> None:
     assert not app.exception, [str(e.value)[:300] for e in app.exception]
     assert not app.error, [e.value[:300] for e in app.error]
     assert {m.label: m.value for m in app.metric}["Verified"] == "yes"
+
+
+# ------------------------------------------------------------------------------------ Phase 8 security fix
+def test_star_select_does_not_bypass_the_pii_block_list() -> None:
+    """``SELECT *`` must not be a way around a blocked column: the guard expands the star."""
+    from genai import sql_guard
+    from platform_core.schema_view import SchemaView
+
+    view = SchemaView(
+        workspace="beta-care",
+        tables=("customers", "orders"),
+        columns_by_table={
+            "customers": ("id", "email", "total"),
+            "orders": ("id", "total"),
+        },
+        blocked_columns={"email": "personal data (email)"},
+    )
+    for sql in (
+        "SELECT * FROM customers",
+        "SELECT c.* FROM customers c",
+        "SELECT * FROM customers JOIN orders ON customers.id = orders.id",
+        "SELECT email FROM customers",
+        "SELECT * FROM (SELECT * FROM customers) x",
+    ):
+        with pytest.raises(sql_guard.GuardError) as excinfo:
+            sql_guard.validate(sql, view)
+        assert excinfo.value.code == "pii", sql
+    # A star over a table with no blocked column, a count, and an explicit safe column all pass.
+    for sql in (
+        "SELECT * FROM orders",
+        "SELECT count(*) FROM customers",
+        "SELECT total FROM customers",
+        "SELECT * FROM (SELECT id FROM customers) x",
+    ):
+        sql_guard.validate(sql, view)

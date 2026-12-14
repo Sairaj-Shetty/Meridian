@@ -867,3 +867,32 @@ its own incident.
 **Consequences.** Three roles (`owner`, `analyst`, `viewer`) with an explicit action matrix, tested
 both ways. A refusal is as visible as a success in the log, which is what makes the log useful during
 an incident.
+
+---
+
+## 0042 — Onboarding is a draft-then-confirm workflow over an immutable raw copy
+
+**Status:** Accepted — implemented in `platform_core/{landing,profile,infer,semantic,publish,onboarding}.py`
+
+**Context.** Phase 8 lets a company upload its own CSV or Excel file. The danger is not the upload —
+it is trusting what the machine inferred. A wrong date format or a wrong primary key silently changes
+every number downstream, and it is invisible in a dashboard.
+
+**Decision.** An uploaded file is **landed first, immutably** (SHA-256 content address under
+`raw/uploads/`, refusals quarantined), then **profiled** (per-column type, nulls, invalid values,
+PII, and a weighted quality score whose arithmetic is stored in the report), then **inferred**
+(role, key, cross-file relationships — each with a confidence), and left as a **draft**. Publishing
+is refused while any *critical* mapping is unconfirmed (a date's role, the primary key). A
+confirmation records **who** confirmed it. Publishing creates a typed version table
+(`main_versions."<ds>__vN"`) and repoints a gold view at it; a replacement that changes the content
+becomes a new version, and the previous version table stays queryable. Every mutation is audited.
+
+**Consequences.** The same service backs the page, the CLI and the gates, so they cannot drift.
+The quality score and each inference are *explainable from the stored catalogue* rather than a
+number on a screen. Re-uploading identical bytes is idempotent (no duplicate version). PII
+classified at upload time is carried into the query boundary as a blocked column — including
+through `SELECT *`.
+
+**Deliberately not done yet.** Uploaded workspaces are not yet wired into the dashboards, Ask
+Meridian's prompt catalogue or ML training; those arrive in later phases. Phase 8 makes a dataset
+*correct and queryable through the boundary*, not yet *fully featured*.

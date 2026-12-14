@@ -144,22 +144,37 @@ class SchemaView:
         )
 
     @classmethod
-    def for_workspace(cls, workspace: str, conn, *, schema: str = "main_gold") -> SchemaView:
+    def for_workspace(
+        cls,
+        workspace: str,
+        conn,
+        *,
+        schema: str = "main_gold",
+        personal_columns: dict[str, str] | None = None,
+    ) -> SchemaView:
         """Introspect a workspace's own database and build its view.
 
         Reads the live catalogue of the connection it is given, so the view can only ever describe
         **that** file: a workspace with three uploaded tables gets a view with three tables, and a
         table that exists solely in another company's database is not in this catalogue to begin with.
 
-        Policy for a generic workspace is intentionally conservative while Phase 8 is pending: no
-        column is assumed to be PII, because guessing wrong is a leak, and the guard consequently
-        refuses anything not listed rather than waving it through. Phase 8 replaces this with the
-        profiler's classification (``personal_data`` roles) once uploads exist.
+        ``personal_columns`` is the profiler's PII classification (column → reason), supplied by
+        :func:`platform_core.session.guard_view` from the workspace catalogue. Every column the
+        profiler marked personal is put in ``blocked_columns``, so the guard refuses to project it
+        (and refuses ``SELECT *`` over a table that contains one). When it is omitted the policy is
+        the conservative default — no column is assumed to be PII, because guessing wrong is a leak,
+        and the guard refuses anything not listed rather than waving it through.
         """
         tables: dict[str, tuple[str, ...]] = {}
         try:
+            # Both physical tables and views: a published dataset is a view over a versioned table,
+            # and the view is what every query path reads. Reading only duckdb_tables() would make
+            # every uploaded dataset invisible to the guard.
             rows = conn.execute(
-                "SELECT table_name FROM duckdb_tables() WHERE schema_name = ? ORDER BY 1", [schema]
+                "SELECT table_name FROM duckdb_tables() WHERE schema_name = ? "
+                "UNION SELECT view_name FROM duckdb_views() WHERE schema_name = ? AND NOT internal "
+                "ORDER BY 1",
+                [schema, schema],
             ).fetchall()
         except Exception:  # pragma: no cover - a database with no catalogue (should not happen)
             rows = []
@@ -173,10 +188,12 @@ class SchemaView:
                 ).fetchall()
             ]
             tables[table_name] = tuple(columns)
+        blocked = {name.lower(): reason for name, reason in (personal_columns or {}).items()}
         return cls(
             workspace=workspace,
             tables=frozenset(tables),
             columns_by_table=tables,
+            blocked_columns=blocked,
         )
 
     @classmethod

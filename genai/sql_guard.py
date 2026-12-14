@@ -194,6 +194,63 @@ def _check_functions(tree: exp.Expression) -> None:
             raise GuardError(f"`{name}` is not allowed in a generated answer.", code="forbidden_function")
 
 
+def _star_tables(tree: exp.Expression) -> set[str]:
+    """Tables a bare ``*`` or ``alias.*`` would expand to.
+
+    A star has no column names in the syntax tree, so the per-column PII check never sees what it
+    actually selects. A query that expands a table containing a blocked column would ship that
+    column — so the star has to be resolved back to its relation(s) here and checked as a whole.
+
+    Each star is scoped to the ``SELECT`` it sits in: a star expands *that* select's FROM/JOIN
+    sources, not every table in the query. That keeps ``SELECT * FROM (SELECT id FROM people) x``
+    allowed (the subquery projects only ``id``) while still refusing ``SELECT * FROM people``.
+    """
+    targets: set[str] = set()
+    for star in tree.find_all(exp.Star):
+        # `count(*)` and friends contain a Star inside an aggregate; they select no columns.
+        if star.find_ancestor(exp.AggFunc) is not None:
+            continue
+        select = star.find_ancestor(exp.Select)
+        if select is None:
+            continue
+        sources = _select_source_nodes(select)
+        parent = star.parent
+        table_node = parent.this if isinstance(parent, exp.Column) else None
+        qualifier = table_node.name if isinstance(table_node, exp.Identifier) else ""
+        if qualifier:
+            matched = next((s.name for s in sources if qualifier in (s.name, s.alias_or_name)), None)
+            if matched:
+                targets.add(matched)
+                continue
+        # A bare ``*`` expands every real table this select reads directly.
+        targets.update(s.name for s in sources)
+    return targets
+
+
+def _select_source_nodes(select: exp.Select) -> list[exp.Table]:
+    """Real tables in a SELECT's own FROM and JOIN clauses, without descending into subqueries."""
+    nodes: list[exp.Table] = []
+    from_clause = select.args.get("from")
+    if from_clause is not None and isinstance(from_clause.this, exp.Table):
+        nodes.append(from_clause.this)
+    for join in select.args.get("joins") or []:
+        if isinstance(join.this, exp.Table):
+            nodes.append(join.this)
+    return nodes
+
+
+def _check_star_columns(tree: exp.Expression, view: SchemaView) -> None:
+    """Refuse a star that would expand a column the workspace blocks (PII)."""
+    for table in sorted(_star_tables(tree)):
+        blocked = [col for col in view.columns_by_table.get(table, ()) if col.lower() in view.blocked_columns]
+        if blocked:
+            raise GuardError(
+                f"`SELECT *` on `{table}` would return blocked column `{blocked[0]}` "
+                f"({view.blocked_columns[blocked[0].lower()]}). Name the columns you need instead.",
+                code="pii",
+            )
+
+
 def _check_columns(tree: exp.Expression, view: SchemaView) -> tuple[list[str], list[str]]:
     known = view.column_names()
     used: list[str] = []
@@ -294,6 +351,7 @@ def validate(
         )
     _check_functions(tree)
 
+    _check_star_columns(tree, view)
     used, problems = _check_columns(tree, view)
     aliases = _alias_names(tree)
     unknown = [name for name in problems if name not in aliases]

@@ -29,6 +29,8 @@ from pathlib import Path
 
 import duckdb
 
+from platform_core.landing import LandingError
+from platform_core.onboarding import OnboardingError
 from platform_core.registry import DEFAULT_WORKSPACE, WorkspaceRegistry, default_registry
 from platform_core.schema_view import SchemaView
 from platform_core.security.audit import default_audit_log
@@ -52,12 +54,16 @@ def cmd_workspaces(args: argparse.Namespace) -> int:
         try:
             connection = workspace.connect()
             try:
+                # Tables *and* views: a published uploaded dataset is a view over a versioned table.
                 found = connection.execute(
-                    "SELECT table_name FROM duckdb_tables() WHERE schema_name = 'main_gold'"
+                    "SELECT table_name FROM duckdb_tables() WHERE schema_name = 'main_gold' "
+                    "UNION SELECT view_name FROM duckdb_views() WHERE schema_name = 'main_gold' AND NOT internal "
+                    "ORDER BY 1"
                 ).fetchall()
                 tables = len(found)
                 for (name,) in found:
-                    rows_total += int(connection.execute(f"SELECT count(*) FROM main_gold.{name}").fetchone()[0])
+                    quoted = '"' + name.replace('"', '""') + '"'
+                    rows_total += int(connection.execute(f"SELECT count(*) FROM main_gold.{quoted}").fetchone()[0])
             finally:
                 connection.close()
         except Exception as exc:  # a workspace with no data yet is listed, not hidden
@@ -89,7 +95,8 @@ def cmd_create(args: argparse.Namespace) -> int:
     registry = default_registry()
     workspace = registry.create(args.slug, display_name=args.name or "", description=args.description or "")
     print(f"created workspace {workspace.slug!r} at {workspace.root}")
-    print("  it has an empty warehouse; Phase 8 adds upload + profiling to fill it.")
+    print("  it has an empty warehouse; add data with:")
+    print(f"    python -m platform_core upload {workspace.slug} <file.csv|xlsx> --by <you>")
     return 0
 
 
@@ -241,6 +248,142 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return 0
 
 
+# ----------------------------------------------------------------------------------- onboarding
+def _workspace_for(registry: WorkspaceRegistry, slug: str):
+    return registry.get(slug)
+
+
+def cmd_upload(args: argparse.Namespace) -> int:
+    """Upload a CSV/XLSX into a workspace: land, profile, infer, draft."""
+    from platform_core import onboarding
+
+    registry = default_registry()
+    workspace = registry.get(args.slug)
+    drafts = onboarding.upload_file(
+        workspace,
+        Path(args.path),
+        dataset=args.dataset or None,
+        by=args.by,
+    )
+    for draft in drafts:
+        print(f"dataset   : {draft.dataset}")
+        print(f"  source  : {draft.entry.source_file} (sha256 {draft.entry.source_sha256[:12]}…)")
+        print(f"  rows    : {draft.entry.row_count:,}  columns: {len(draft.entry.columns)}")
+        quality = draft.entry.profile.get("quality", {})
+        print(f"  quality : {quality.get('score')} ({quality.get('grade')})")
+        for warning in draft.warnings:
+            print(f"  ! {warning}")
+        if draft.pending:
+            print("  confirm before publishing:")
+            for pending in draft.pending:
+                print(f"    - {pending.column} ({pending.kind}): {pending.message}")
+        else:
+            print("  no critical mappings pending — ready to publish")
+    return 0
+
+
+def cmd_catalogue(args: argparse.Namespace) -> int:
+    """Show a workspace's semantic catalogue."""
+    from platform_core.semantic import Catalogue, critical_unconfirmed
+
+    workspace = default_registry().get(args.slug)
+    catalogue = Catalogue.load(workspace)
+    if args.json:
+        payload = catalogue.as_dict()
+        payload["datasets"] = {
+            name: {**entry.as_dict(), "pending": [p.as_dict() for p in critical_unconfirmed(catalogue.datasets[name])]}
+            for name, entry in catalogue.datasets.items()
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+    if not catalogue.datasets:
+        print(f"no datasets in workspace {workspace.slug!r}")
+        return 0
+    for name, entry in sorted(catalogue.datasets.items()):
+        state = entry.status
+        version = f" v{entry.current_version}" if entry.current_version else ""
+        print(f"{name:24s} {state:9s}{version:4s} rows={entry.row_count:>7,} quality={entry.quality_score:5.1f} "
+              f"pk={entry.primary_key or '-'}")
+        for column in entry.columns:
+            confirmed = "✓" if column.role_confirmed_by else " "
+            pii = f" PII:{column.pii_kind}" if column.pii_kind else ""
+            print(f"    {confirmed} {column.name:28s} {column.inferred_type:9s} role={column.role:9s} "
+                  f"canonical={column.canonical:11s} conf={column.confidence:.2f}{pii}")
+        pending = critical_unconfirmed(entry)
+        if pending:
+            print(f"    pending confirmation: {', '.join(p.column for p in pending)}")
+    return 0
+
+
+def cmd_confirm(args: argparse.Namespace) -> int:
+    """Confirm or correct an inferred mapping."""
+    from platform_core import onboarding
+
+    workspace = default_registry().get(args.slug)
+    if args.key:
+        entry = onboarding.confirm_key(workspace, args.dataset, column=args.column or "", by=args.by)
+        print(f"primary key for {args.dataset!r} confirmed as {entry.primary_key!r} by {args.by}")
+        return 0
+    entry = onboarding.confirm(
+        workspace, args.dataset, column=args.column, role=args.role, canonical=args.canonical, by=args.by
+    )
+    column = entry.column(args.column)
+    print(f"confirmed {args.dataset}.{args.column}: role={column.role} canonical={column.canonical} by {args.by}")
+    return 0
+
+
+def cmd_publish(args: argparse.Namespace) -> int:
+    """Publish a confirmed dataset (creates a new version and repoints the gold view)."""
+    from platform_core import onboarding
+
+    workspace = default_registry().get(args.slug)
+    result = onboarding.publish(workspace, args.dataset, by=args.by)
+    verb = "published" if result.created else "unchanged"
+    print(f"{verb}: {result.dataset} v{result.version} ({result.rows:,} rows) -> {result.view}")
+    for warning in result.warnings:
+        print(f"  ! {warning}")
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    """Show a dataset's version history."""
+    from platform_core.publish import dataset_history
+    from platform_core.semantic import Catalogue
+
+    workspace = default_registry().get(args.slug)
+    catalogue = Catalogue.load(workspace)
+    history = dataset_history(workspace, catalogue, args.dataset)
+    if args.json:
+        print(json.dumps(history, indent=2))
+        return 0
+    for record in history:
+        cols = f"+{record['added_columns']} -{record['removed_columns']}" if record["added_columns"] or record["removed_columns"] else ""
+        print(f"v{record['version']}  {record['published_at']}  rows={record['rows']:>7,}  "
+              f"by {record['published_by']:12s} table={record['table']} {cols}".rstrip())
+    return 0
+
+
+def cmd_relationships(args: argparse.Namespace) -> int:
+    """Show relationships detected across a workspace's datasets."""
+    from platform_core import onboarding
+    from platform_core.semantic import Catalogue
+
+    workspace = default_registry().get(args.slug)
+    catalogue = Catalogue.load(workspace)
+    relationships = onboarding.discover_relationships(workspace, catalogue)
+    if args.json:
+        print(json.dumps([r.as_dict() for r in relationships], indent=2))
+        return 0
+    if not relationships:
+        print("no relationships detected")
+        return 0
+    for relationship in relationships:
+        print(f"  {relationship.child_table}.{relationship.child_column} -> "
+              f"{relationship.parent_table}.{relationship.parent_column}  ({relationship.overlap:.0%} overlap, "
+              f"{relationship.cardinality})")
+    return 0
+
+
 # ------------------------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m platform_core", description=__doc__)
@@ -272,6 +415,41 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("isolation", help="run the cross-tenant probe (exit 1 on any leak)")
     sub.add_parser("doctor", help="platform health check")
+
+    # Phase 8 onboarding
+    upload = sub.add_parser("upload", help="upload a CSV/XLSX into a workspace (land, profile, infer, draft)")
+    upload.add_argument("slug")
+    upload.add_argument("path")
+    upload.add_argument("--dataset", default="", help="override the dataset name")
+    upload.add_argument("--by", default="cli", help="who is performing the upload")
+
+    catalogue_cmd = sub.add_parser("catalogue", help="show a workspace's semantic catalogue")
+    catalogue_cmd.add_argument("slug")
+    catalogue_cmd.add_argument("--json", action="store_true")
+
+    confirm_cmd = sub.add_parser("confirm", help="confirm or correct an inferred mapping")
+    confirm_cmd.add_argument("slug")
+    confirm_cmd.add_argument("dataset")
+    confirm_cmd.add_argument("column")
+    confirm_cmd.add_argument("--role", default=None, help="confirm/correct the column's role")
+    confirm_cmd.add_argument("--canonical", default=None, help="confirm/correct its canonical concept")
+    confirm_cmd.add_argument("--key", action="store_true", help="confirm this column as the primary key")
+    confirm_cmd.add_argument("--by", default="cli")
+    confirm_cmd.add_argument("--role-override", default=None, help=argparse.SUPPRESS)
+
+    publish_cmd = sub.add_parser("publish", help="publish a confirmed dataset")
+    publish_cmd.add_argument("slug")
+    publish_cmd.add_argument("dataset")
+    publish_cmd.add_argument("--by", default="cli")
+
+    history_cmd = sub.add_parser("history", help="show a dataset's version history")
+    history_cmd.add_argument("slug")
+    history_cmd.add_argument("dataset")
+    history_cmd.add_argument("--json", action="store_true")
+
+    rel_cmd = sub.add_parser("relationships", help="show relationships detected across a workspace")
+    rel_cmd.add_argument("slug")
+    rel_cmd.add_argument("--json", action="store_true")
     return parser
 
 
@@ -286,10 +464,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "audit": cmd_audit,
         "isolation": cmd_isolation,
         "doctor": cmd_doctor,
+        "upload": cmd_upload,
+        "catalogue": cmd_catalogue,
+        "confirm": cmd_confirm,
+        "publish": cmd_publish,
+        "history": cmd_history,
+        "relationships": cmd_relationships,
     }
     try:
         return handlers[args.command](args)
-    except (WorkspaceError, AuthError) as exc:
+    except (WorkspaceError, AuthError, LandingError, OnboardingError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

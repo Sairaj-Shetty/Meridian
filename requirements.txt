@@ -35,6 +35,10 @@ matplotlib==3.9.2
 streamlit==1.40.2
 plotly==5.24.1
 
+# --- onboarding (Phase 8) ----------------------------------------------------------------
+# Excel intake for the data-onboarding pipeline (.xlsx is one of the two accepted upload formats).
+openpyxl==3.1.5
+
 # --- ML layer (Phase 4) ------------------------------------------------------------------
 # scikit-learn for the tabular baseline, MLflow for tracking/registry, Evidently for drift.
 # Version notes that cost real debugging time:

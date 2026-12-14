@@ -1,0 +1,48 @@
+=== Phase 8 acceptance — end-to-end onboarding of two real datasets ===
+date: 2026-12-14T13:23:13Z
+
+--- dataset A: supermarket sales (1,000 rows, 17 cols, real CSV) ---
+created workspace 'acme-retail' at /tmp/p8final/workspaces/acme-retail
+  it has an empty warehouse; add data with:
+    python -m platform_core upload acme-retail <file.csv|xlsx> --by <you>
+dataset   : sales
+  source  : supermarket_sales.csv (sha256 4e397231dadf…)
+  rows    : 1,000  columns: 17
+  quality : 100.0 (A)
+  confirm before publishing:
+    - Date (role): `Date` was inferred as a date — confirm or correct it.
+    - Invoice ID (primary_key): `Invoice ID` is suggested as the primary key — confirm or choose another.
+publish before confirmation (must refuse):
+error: Cannot publish `sales`: confirm the inferred `Date` (role), `Invoice ID` (primary_key) first. A wrong key or date silently changes every published number.
+exit=2
+confirmed sales.Date: role=date canonical=event_date by owner
+primary key for 'sales' confirmed as 'Invoice ID' by owner
+published: sales v1 (1,000 rows) -> main_gold."sales"
+
+--- dataset B: telco churn (7,043 rows, 21 cols, real CSV) ---
+dataset   : churn
+  source  : telco_churn.csv (sha256 88be4b93fbe0…)
+  rows    : 7,043  columns: 21
+  quality : 100.0 (A)
+  confirm before publishing:
+    - customerID (primary_key): `customerID` is suggested as the primary key — confirm or choose another.
+primary key for 'churn' confirmed as 'customerID' by owner
+published: churn v1 (7,043 rows) -> main_gold."churn"
+
+--- version history survives a replacement ---
+wrote /tmp/p8final/sales_v2.csv rows=500 + Region column
+dataset   : sales
+  source  : sales_v2.csv (sha256 4ba2e1312369…)
+  rows    : 500  columns: 18
+  quality : 100.0 (A)
+  no critical mappings pending — ready to publish
+confirmed sales.Date: role=date canonical=event_date by owner
+primary key for 'sales' confirmed as 'Invoice ID' by owner
+published: sales v2 (500 rows) -> main_gold."sales"
+v2  2026-12-14T13:23:34Z  rows=    500  by owner        table=main_versions."sales__v2" +['Region'] -[]
+v1  2026-12-14T13:23:16Z  rows=  1,000  by owner        table=main_versions."sales__v1"
+
+--- the old version is still queryable, the new version is live ---
+SELECT count(*) FROM main_gold."sales" -> 500
+SELECT count(*) FROM main_versions."sales__v1" -> 1000
+SELECT count(*) FROM main_versions."sales__v2" -> 500

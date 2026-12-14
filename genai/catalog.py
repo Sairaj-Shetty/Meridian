@@ -279,6 +279,15 @@ def default_catalog(db_path: str) -> Catalog:
     return _cached_catalog(db_path)
 
 
+def clear_default_catalog() -> None:
+    """Drop the cached catalogue.
+
+    Called by the onboarding publish path: publishing changes the schema of a workspace warehouse,
+    and a cached catalogue built before the publish would describe a table that no longer matches.
+    """
+    _cached_catalog.cache_clear()
+
+
 def table_catalog_rows(catalog: Catalog) -> list[dict[str, Any]]:
     """Flat rows for the governance page (one per table)."""
     return [

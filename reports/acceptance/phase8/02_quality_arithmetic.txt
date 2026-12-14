@@ -1,0 +1,19 @@
+=== Quality score arithmetic, reproduced from the stored report ===
+
+sales: stored score = 100.0 (grade A)
+  formula: score = 100 × (0.40·completeness + 0.30·validity + 0.20·uniqueness + 0.10·structure)
+  completeness  weight=0.40 score=1.0000 -> 0.4000   0 missing of 9,000 cells
+  validity      weight=0.30 score=1.0000 -> 0.3000   0 unparseable of 9,000 non-empty cells
+  uniqueness    weight=0.20 score=1.0000 -> 0.2000   0 duplicate rows of 500
+  structure     weight=0.10 score=1.0000 -> 0.1000   0 of 18 columns are completely empty
+  recomputed = 100 * 1.0000 = 100.00
+
+churn: stored score = 100.0 (grade A)
+  formula: score = 100 × (0.40·completeness + 0.30·validity + 0.20·uniqueness + 0.10·structure)
+  completeness  weight=0.40 score=0.9999 -> 0.4000   11 missing of 147,903 cells
+  validity      weight=0.30 score=1.0000 -> 0.3000   0 unparseable of 147,892 non-empty cells
+  uniqueness    weight=0.20 score=1.0000 -> 0.2000   0 duplicate rows of 7,043
+  structure     weight=0.10 score=1.0000 -> 0.1000   0 of 21 columns are completely empty
+  recomputed = 100 * 1.0000 = 100.00
+
+Every stored score reproduces from its own breakdown.

@@ -3,7 +3,7 @@
 The gate is *opt-in by environment* and that is a deliberate, documented decision rather than a
 shortcut. Set ``MERIDIAN_AUTH=local`` to require a login:
 
-* **off (default)** — a synthetic session for the built-in demo workspace. This is what the AppTest
+* **off (default)** — a synthetic, read-only, demo-scoped session for the built-in demo workspace. This is what the AppTest
   suite, the CI e2e job and anyone running `streamlit run` against the Olist lakehouse get, so the
   existing single-tenant product keeps working exactly as it did.
 * **local** — a real PBKDF2 login (see :mod:`platform_core.security.auth`), a workspace selector
@@ -59,10 +59,15 @@ def _provider() -> LocalAuth:
 
 
 def demo_session() -> Session:
-    """A synthetic owner session for the public demo dataset. Never persisted, never a real user."""
+    """A synthetic session for the public demo dataset. Never persisted, never a real user.
+
+    The role is ``demo``, not ``owner``: it is scoped to ``olist-demo`` and cannot reach an uploaded
+    company workspace or onboard/export. Phase 7 used ``owner`` here, which meant anyone reaching an
+    ``MERIDIAN_AUTH=off`` deployment could read the first company dataset uploaded to it.
+    """
     return Session(
         username=DEMO_USER,
-        role="owner",
+        role="demo",
         workspace_slugs=(DEFAULT_WORKSPACE,),
         token_digest="",
         issued_at=0.0,
