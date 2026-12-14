@@ -1,7 +1,7 @@
 {
   "alpha": {
     "workspace": "alpha-retail",
-    "warehouse": "/tmp/pytest-of-user/pytest-156/test_evidence_is_recorded_for_0/workspaces/alpha-retail/warehouse.duckdb",
+    "warehouse": "alpha-retail/warehouse.duckdb",
     "tables": {
       "sales": 1000
     },
@@ -16,7 +16,7 @@
   },
   "beta": {
     "workspace": "beta-telecom",
-    "warehouse": "/tmp/pytest-of-user/pytest-156/test_evidence_is_recorded_for_0/workspaces/beta-telecom/warehouse.duckdb",
+    "warehouse": "beta-telecom/warehouse.duckdb",
     "tables": {
       "customers_churn": 7043
     },

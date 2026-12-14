@@ -175,7 +175,13 @@ def workspace_columns(workspace, table: str) -> list[str]:
 
 
 def describe(workspace) -> dict:
-    """A small JSON description of a workspace, used to record evidence in reports/."""
+    """A small JSON description of a workspace, used to record evidence in reports/.
+
+    The warehouse is reported as its path *relative to the workspace directory* rather than the
+    absolute path. The evidence file is committed, and an absolute path under pytest's
+    ``/tmp/pytest-of-<user>/pytest-N`` changes on every run — which would leave the working tree
+    dirty after every test run for no informational gain.
+    """
     connection = workspace.connect()
     try:
         tables = {
@@ -186,7 +192,12 @@ def describe(workspace) -> dict:
         }
     finally:
         connection.close()
-    return {"workspace": workspace.slug, "warehouse": str(workspace.warehouse_path), "tables": tables}
+    warehouse = workspace.warehouse_path
+    try:
+        warehouse = warehouse.relative_to(workspace.warehouse_path.parent.parent)
+    except ValueError:  # pragma: no cover - defensive: an unexpected layout falls back to the name
+        warehouse = warehouse.name
+    return {"workspace": workspace.slug, "warehouse": warehouse.as_posix(), "tables": tables}
 
 
 def dump(payload: dict, path: Path) -> None:
