@@ -12,6 +12,9 @@ Pages (in `app/pages/`):
     5_Models.py        — Phase 4: model skill, operating point, bias audit, drift, live scoring
     6_Ask_Meridian.py  — Phase 5: NL→SQL with the guardrail on screen, refusals included
     7_Governance.py    — Phase 5: lineage, documented grains, PII policy, assistant counters
+    8_Data_Onboarding.py — Phase 8: upload, profile, confirm, publish a company's own data
+    9_Workspace_Dashboard.py — Phase 9: the KPI store generated from a workspace's own data
+    10_Capabilities.py — Phase 9: what a workspace's data can and cannot compute, and why
 
 Every BI page reads `metrics/kpi_definitions.yaml` through `src.kpi`; there is no aggregation SQL in
 the app. Each rendered number carries an expandable SQL trace. The Models page reads training
@@ -92,30 +95,38 @@ the gold star schema. Open any **SQL trace** expander to see the statement behin
         )
     with right:
         st.markdown("### Data behind this app")
-        conn = ui.connect_read_only()
-        try:
-            busy = conn.execute(
-                """
-                SELECT
-                    (SELECT count(*) FROM main_gold.fact_orders) AS orders,
-                    (SELECT count(*) FROM main_gold.fact_order_items) AS lines,
-                    (SELECT count(*) FROM main_gold.dim_customer) AS people,
-                    (SELECT count(*) FROM main_gold.dim_seller) AS sellers,
-                    (SELECT count(*) FROM main_gold.dim_date WHERE is_complete_month) AS complete_days
-                """
-            ).fetch_df().iloc[0]
-            m1, m2 = st.columns(2)
-            m1.metric("Orders", f"{int(busy['orders']):,}")
-            m2.metric("Order lines", f"{int(busy['lines']):,}")
-            m3, m4 = st.columns(2)
-            m3.metric("Customers", f"{int(busy['people']):,}")
-            m4.metric("Sellers", f"{int(busy['sellers']):,}")
-            st.caption(
-                f"{int(busy['complete_days']):,} complete calendar days (2016-09-01 → 2018-08-31). "
-                "The truncated tail is flagged in `dim_date.is_complete_month` and excluded from trends."
+        if workspace != "olist-demo":
+            # Phase 9: the Olist numbers must not be shown for a company's workspace. Point at the
+            # pages driven by that workspace's own uploaded data instead.
+            st.info(
+                f"**{workspace}** is driven by its own uploaded data. Open **Workspace dashboard** or "
+                "**Capabilities** in the sidebar; the curated Olist pages only apply to `olist-demo`."
             )
-        finally:
-            conn.close()
+        else:
+            conn = ui.connect_read_only()
+            try:
+                busy = conn.execute(
+                    """
+                    SELECT
+                        (SELECT count(*) FROM main_gold.fact_orders) AS orders,
+                        (SELECT count(*) FROM main_gold.fact_order_items) AS lines,
+                        (SELECT count(*) FROM main_gold.dim_customer) AS people,
+                        (SELECT count(*) FROM main_gold.dim_seller) AS sellers,
+                        (SELECT count(*) FROM main_gold.dim_date WHERE is_complete_month) AS complete_days
+                    """
+                ).fetch_df().iloc[0]
+                m1, m2 = st.columns(2)
+                m1.metric("Orders", f"{int(busy['orders']):,}")
+                m2.metric("Order lines", f"{int(busy['lines']):,}")
+                m3, m4 = st.columns(2)
+                m3.metric("Customers", f"{int(busy['people']):,}")
+                m4.metric("Sellers", f"{int(busy['sellers']):,}")
+                st.caption(
+                    f"{int(busy['complete_days']):,} complete calendar days (2016-09-01 → 2018-08-31). "
+                    "The truncated tail is flagged in `dim_date.is_complete_month` and excluded from trends."
+                )
+            finally:
+                conn.close()
 
     st.markdown("---")
     st.markdown("### Platform layers")
@@ -132,12 +143,24 @@ the gold star schema. Open any **SQL trace** expander to see the statement behin
 | **GenAI** | Ask Meridian: NL→SQL behind a parsed guard, 30-question eval, logged to Supabase | `genai/` |
         """
     )
-    store = kpi.load_store()
-    st.caption(
-        f"KPI store schema v{store.get('schema_version', '?')} · "
-        f"{len(kpi.definitions(store))} definitions · "
-        "confidence: every number is traceable to a gold query."
-    )
+    if workspace == "olist-demo":
+        store = kpi.load_store()
+        caption = (
+            f"KPI store schema v{store.get('schema_version', '?')} · "
+            f"{len(kpi.definitions(store))} definitions · "
+            "confidence: every number is traceable to a gold query."
+        )
+    else:
+        from platform_core.registry import default_registry
+        from platform_core.semantic import Catalogue
+
+        catalogue = Catalogue.load(default_registry().get(workspace))
+        generated = len((catalogue.kpi_store or {}).get("kpis", []))
+        caption = (
+            f"Workspace `{workspace}` · {generated} generated KPI definition(s) · "
+            "see **Workspace dashboard** for the numbers and **Capabilities** for what is not computable."
+        )
+    st.caption(caption)
 
 
 main()

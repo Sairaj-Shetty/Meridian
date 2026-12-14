@@ -929,3 +929,50 @@ than raising `UnicodeEncodeError`; committed evidence files are written with LF 
 **Not claimed.** Windows was verified by CI on `windows-latest` and by the pure-unit tests here; this
 sandbox runs Linux, so the Win32 branch is exercised by the Windows runner rather than locally. ACLs on
 a domain-joined or FAT32 volume inherit different behaviour and are outside what this pass measured.
+
+## 0044 — KPIs are generated from the semantic catalogue, and a missing column is a named answer
+
+**Status:** Accepted — implemented in `platform_core/kpi_gen.py`, `platform_core/capability.py`, `platform_core/dashboard.py`, `app/pages/9_Workspace_Dashboard.py`, `app/pages/10_Capabilities.py`, with `src/kpi.py` and `platform_core/semantic.py` extended
+
+**Context.** Phase 3 hand-wrote 33 Olist KPIs. Phase 7/8 let a company publish its own spreadsheet,
+but every dashboard page still read the Olist store — a telecom churn table shown a GMV card it could
+never compute. The product had to compute only what a company's data can support, and say so when it
+cannot.
+
+**Decision.** The semantic catalogue (column roles + canonical concepts, confirmed by a person) is
+the single input to a **generator**. `platform_core.kpi_gen` reads the *published* datasets, resolves
+what roles a dataset offers (date, measures, category, region, payment method, customer id, revenue,
+cost), and emits definitions in exactly the existing `kpi_definitions.yaml` schema — `id, name,
+version, unit, format, grain, source, supports, definition, caveats, sql` — so `src.kpi.run`, the SQL
+trace expander and the KPI-shaped tests are reused, not forked. The store is persisted in
+`Catalogue.kpi_store` beside a `kpi_fingerprint` of the published source versions, so a later publish
+marks it stale.
+
+The **capability matrix** (`platform_core.capability`) evaluates each capability as a set of
+requirements against the same confirmed catalogue and reports availability together with the
+**missing column** in the reason (`"margin unavailable: no cost or unit-cost column"`), plus the
+pages / ML problems it unlocks. The matrix and the generator read one catalogue, so they cannot
+disagree. `platform_core.dashboard` picks a chart from the *shape of the result* (scalar → card,
+`YYYY-MM` → trend, quantiles → distribution, labelled rows → bar, else table), never a template per
+dataset. `src.kpi` gained workspace-scoped `validate_store` / `_assert_safe_sql(allowed_relations,
+blocked_columns)` and `run(..., view=SchemaView)`, keeping the Olist allow-list as the default.
+
+**Consequences.** A workspace with no cost column never gets a margin KPI and is told why; a
+crippled dataset with no date column loses every time-series KPI (20 KPIs, zero `*_monthly` /
+`*_growth` on the date-stripped supermarket file). Every generated definition is validated against
+the workspace's own published relations (not the Olist star schema) and blocked-column list, and the
+store carries a row-count check per KPI — `kpi-generate`/`verify` only report success when every KPI
+executes with ≥1 row. Revenue among several `amount`-canonical columns is chosen by name rank (a
+line total ahead of a tax column), recorded in the definition, never guessed silently. The curated
+Olist pages stop rendering (via `workspace_ui.require_demo_workspace`) when a company workspace is
+selected, pointing at the workspace dashboard instead.
+
+**Two guard fixes that fell out of this.** `genai.sql_guard._relations` now recognises CTE names
+defined in the same statement (they are not workspace tables and are excluded from
+`GuardedQuery.tables`); `src.kpi._assert_safe_sql` now matches double-quoted relation names, closing
+a bypass where `FROM "bronze_orders_raw"` passed validation.
+
+**Not claimed.** The capability matrix decides *support from metadata*; it does not prove a KPI is
+statistically meaningful (a 3-row dataset still yields KPIs). Forecasting/unlock flags are reported
+for Phase 11 to consume; no model is trained here. The Ask Meridian page remains Olist-only until
+Phase 10.

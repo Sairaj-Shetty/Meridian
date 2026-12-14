@@ -168,29 +168,31 @@ def kpi_card(
     column: str = "value",
     help_text: str | None = None,
     delta: tuple[str, str] | None = None,
+    store: dict[str, Any] | None = None,
 ) -> None:
     """Render one metric card with its value and a traceable SQL expander underneath."""
     import streamlit as st
 
-    fmt = kpi.definitions()[result.kpi_id].format if result.kpi_id in kpi.definitions() else "decimal"
+    defs = kpi.definitions(store)
+    fmt = defs[result.kpi_id].format if result.kpi_id in defs else "decimal"
     if not result.ok:
         st.metric(result.name, "error", help=result.error)
         return
     raw = result.row().get(column)
-    st.metric(result.name, format_value(raw, fmt), help=help_text or _first_sentence(result))
+    st.metric(result.name, format_value(raw, fmt), help=help_text or _first_sentence(result, store))
     if delta:
         st.caption(f"{delta[0]} {delta[1]}")
 
 
-def _first_sentence(result: kpi.KpiResult) -> str:
-    definition = kpi.definitions().get(result.kpi_id)
+def _first_sentence(result: kpi.KpiResult, store: dict[str, Any] | None = None) -> str:
+    definition = kpi.definitions(store).get(result.kpi_id)
     if not definition:
         return ""
     text = definition.definition.strip().replace("\n", " ")
     return text[:220] + ("…" if len(text) > 220 else "")
 
 
-def sql_trace(result: kpi.KpiResult, *, expanded: bool = False) -> None:
+def sql_trace(result: kpi.KpiResult, *, expanded: bool = False, store: dict[str, Any] | None = None) -> None:
     """The audit trail: the KPI id, version, filters and the exact SQL executed."""
     import streamlit as st
 
@@ -201,7 +203,7 @@ def sql_trace(result: kpi.KpiResult, *, expanded: bool = False) -> None:
             st.caption(f"Bound parameters: `{result.params}`")
         if result.dropped_filters:
             st.caption(f"Filters ignored (not supported by this KPI): {', '.join(result.dropped_filters)}")
-        definition = kpi.definitions().get(result.kpi_id)
+        definition = kpi.definitions(store).get(result.kpi_id)
         if definition:
             st.markdown(f"**Definition.** {definition.definition}")
             st.caption(f"Grain: `{definition.grain}` · source: `{definition.source}` · unit: `{definition.unit}`")
@@ -231,11 +233,11 @@ def callout(title: str, body: str, *, tone: str = "neutral") -> None:
     )
 
 
-def caveat_box(result: kpi.KpiResult) -> None:
+def caveat_box(result: kpi.KpiResult, *, store: dict[str, Any] | None = None) -> None:
     """Surface a KPI's caveats next to the chart, not buried in documentation."""
     import streamlit as st
 
-    definition = kpi.definitions().get(result.kpi_id)
+    definition = kpi.definitions(store).get(result.kpi_id)
     if not definition or not definition.caveats:
         return
     with st.expander("Read with care", expanded=False):

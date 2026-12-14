@@ -1,0 +1,58 @@
+=== Phase 9 · kpi-generate (generate + validate + execute every KPI) ===
+date: 2026-12-14T15:50:25Z
+
+--- python -m platform_core kpi-generate acme-retail --by owner ---
+workspace  : acme-retail
+datasets   : churn, sales
+generated  : 41 KPI(s)  fingerprint=96c52d78f6e47599
+verified   : 41/41 executed with rows and a count check
+exit=0
+
+--- python -m platform_core verify acme-retail ---
+workspace  : acme-retail
+verified   : 41/41 KPI(s) executed and reconciled
+exit=0
+
+--- generated KPI ids (from catalogue.json) ---
+  churn_rows                   format=integer  grain=record       source=churn
+  churn_totalcharges_total     format=decimal  grain=record       source=churn
+  churn_totalcharges_average   format=decimal  grain=record       source=churn
+  churn_totalcharges_quantiles format=table    grain=record       source=churn
+  churn_totalcharges_missing   format=integer  grain=record       source=churn
+  churn_totalcharges_negative  format=integer  grain=record       source=churn
+  churn_monthlycharges_total   format=decimal  grain=record       source=churn
+  churn_monthlycharges_average format=decimal  grain=record       source=churn
+  churn_monthlycharges_quantiles format=table    grain=record       source=churn
+  churn_monthlycharges_missing format=integer  grain=record       source=churn
+  churn_monthlycharges_negative format=integer  grain=record       source=churn
+  churn_tenure_total           format=decimal  grain=record       source=churn
+  churn_tenure_average         format=decimal  grain=record       source=churn
+  churn_tenure_quantiles       format=table    grain=record       source=churn
+  churn_tenure_missing         format=integer  grain=record       source=churn
+  churn_tenure_negative        format=integer  grain=record       source=churn
+  churn_by_category            format=table    grain=category     source=churn
+  churn_payment_mix            format=table    grain=payment_method source=churn
+  churn_repeat_rate            format=percent  grain=customer     source=churn
+  sales_rows                   format=integer  grain=record       source=sales
+  sales_total_total            format=decimal  grain=record       source=sales
+  sales_total_average          format=decimal  grain=record       source=sales
+  sales_total_quantiles        format=table    grain=record       source=sales
+  sales_total_missing          format=integer  grain=record       source=sales
+  sales_total_negative         format=integer  grain=record       source=sales
+  sales_gross_income_total     format=decimal  grain=record       source=sales
+  sales_gross_income_average   format=decimal  grain=record       source=sales
+  sales_gross_income_quantiles format=table    grain=record       source=sales
+  sales_gross_income_missing   format=integer  grain=record       source=sales
+  sales_gross_income_negative  format=integer  grain=record       source=sales
+  sales_unit_price_total       format=decimal  grain=record       source=sales
+  sales_unit_price_average     format=decimal  grain=record       source=sales
+  sales_unit_price_quantiles   format=table    grain=record       source=sales
+  sales_unit_price_missing     format=integer  grain=record       source=sales
+  sales_unit_price_negative    format=integer  grain=record       source=sales
+  sales_monthly                format=table    grain=month        source=sales
+  sales_growth                 format=percent  grain=month        source=sales
+  sales_by_category            format=table    grain=category     source=sales
+  sales_by_region              format=table    grain=region       source=sales
+  sales_payment_mix            format=table    grain=payment_method source=sales
+  sales_margin                 format=percent  grain=record       source=sales
+total: 41 KPIs; fingerprint=96c52d78f6e47599

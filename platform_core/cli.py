@@ -30,6 +30,7 @@ from pathlib import Path
 import duckdb
 
 from platform_core.console import configure_stdio
+from platform_core.kpi_gen import GenerationError
 from platform_core.landing import LandingError
 from platform_core.onboarding import OnboardingError
 from platform_core.registry import DEFAULT_WORKSPACE, WorkspaceRegistry, default_registry
@@ -386,6 +387,90 @@ def cmd_relationships(args: argparse.Namespace) -> int:
     return 0
 
 
+# ----------------------------------------------------------------------------------- Phase 9
+def cmd_kpi_generate(args: argparse.Namespace) -> int:
+    """Generate (and verify) a workspace's KPI store from its published semantic catalogue."""
+    from platform_core import kpi_gen
+    from platform_core.semantic import Catalogue
+
+    workspace = default_registry().get(args.slug)
+    result = kpi_gen.generate_for_workspace(workspace, by=args.by)
+    store = Catalogue.load(workspace).kpi_store
+    connection = workspace.connect()
+    try:
+        verification = kpi_gen.verify_store(store, connection)
+    finally:
+        connection.close()
+    failed = [row for row in verification if not row.ok]
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    **result.as_dict(),
+                    "verified": len(verification) - len(failed),
+                    "failed": [row.as_dict() for row in failed],
+                },
+                indent=2,
+            )
+        )
+        return 0 if not failed else 1
+    print(f"workspace  : {workspace.slug}")
+    print(f"datasets   : {', '.join(result.datasets)}")
+    print(f"generated  : {result.kpi_count} KPI(s)  fingerprint={result.fingerprint}")
+    print(f"verified   : {len(verification) - len(failed)}/{len(verification)} executed with rows and a count check")
+    if failed:
+        for row in failed:
+            print(f"  FAIL {row.kpi_id}: {row.error}")
+    return 0 if not failed else 1
+
+
+def cmd_capabilities(args: argparse.Namespace) -> int:
+    """Show what a workspace's data can and cannot support, with the reason for each gap."""
+    from platform_core import capability
+
+    workspace = default_registry().get(args.slug)
+    matrix = capability.matrix_for(workspace)
+    if args.json:
+        print(json.dumps(matrix.as_dict(), indent=2))
+        return 0
+    print(f"workspace : {workspace.slug}   datasets: {', '.join(matrix.datasets) or 'none published'}")
+    if not matrix.datasets:
+        print("no published dataset yet — publish one before asking what it can support")
+    print(f"\n{'capability':26s} {'status':12s} {'evidence / reason'}")
+    for row in capability.rows(matrix):
+        detail = row["columns"] if row["status"] == "available" else row["why"]
+        print(f"{row['capability']:26s} {row['status']:12s} {detail}")
+    available = len(matrix.available())
+    print(f"\nVERDICT: {available}/{len(matrix.capabilities)} capabilities available")
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """Execute a workspace's persisted KPI store and exit non-zero if any KPI is not ok."""
+    from platform_core import kpi_gen
+    from platform_core.semantic import Catalogue
+
+    workspace = default_registry().get(args.slug)
+    store = Catalogue.load(workspace).kpi_store
+    if not store.get("kpis"):
+        print(f"error: no KPI store for {workspace.slug!r}; run `kpi-generate {workspace.slug}` first", file=sys.stderr)
+        return 2
+    connection = workspace.connect()
+    try:
+        verification = kpi_gen.verify_store(store, connection)
+    finally:
+        connection.close()
+    failed = [row for row in verification if not row.ok]
+    if args.json:
+        print(json.dumps([row.as_dict() for row in verification], indent=2))
+        return 0 if not failed else 1
+    print(f"workspace  : {workspace.slug}")
+    print(f"verified   : {len(verification) - len(failed)}/{len(verification)} KPI(s) executed and reconciled")
+    for row in failed:
+        print(f"  FAIL {row.kpi_id}: {row.error}")
+    return 0 if not failed else 1
+
+
 # ------------------------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m platform_core", description=__doc__)
@@ -452,6 +537,20 @@ def build_parser() -> argparse.ArgumentParser:
     rel_cmd = sub.add_parser("relationships", help="show relationships detected across a workspace")
     rel_cmd.add_argument("slug")
     rel_cmd.add_argument("--json", action="store_true")
+
+    # Phase 9 semantic layer
+    kpi_gen_cmd = sub.add_parser("kpi-generate", help="generate and verify a workspace's KPI store")
+    kpi_gen_cmd.add_argument("slug")
+    kpi_gen_cmd.add_argument("--by", default="cli")
+    kpi_gen_cmd.add_argument("--json", action="store_true")
+
+    caps_cmd = sub.add_parser("capabilities", help="what a workspace's data can and cannot support")
+    caps_cmd.add_argument("slug")
+    caps_cmd.add_argument("--json", action="store_true")
+
+    verify_cmd = sub.add_parser("verify", help="execute a workspace's KPI store; exit 1 on any failure")
+    verify_cmd.add_argument("slug")
+    verify_cmd.add_argument("--json", action="store_true")
     return parser
 
 
@@ -473,10 +572,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "publish": cmd_publish,
         "history": cmd_history,
         "relationships": cmd_relationships,
+        "kpi-generate": cmd_kpi_generate,
+        "capabilities": cmd_capabilities,
+        "verify": cmd_verify,
     }
     try:
         return handlers[args.command](args)
-    except (WorkspaceError, AuthError, LandingError, OnboardingError) as exc:
+    except (
+        WorkspaceError,
+        AuthError,
+        LandingError,
+        OnboardingError,
+        GenerationError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

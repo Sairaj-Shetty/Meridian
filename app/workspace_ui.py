@@ -97,6 +97,25 @@ def selected_connection(user: Session, *, action: rbac.Action = rbac.Action.READ
         bound.connection.close()
 
 
+def require_demo_workspace(user: Session) -> None:
+    """Stop a curated Olist page from showing Olist numbers for a company's workspace.
+
+    Pages 1–6 read the hand-written Olist 33-KPI catalogue against the demo lakehouse. When the
+    signed-in user has selected a company workspace, those are not *that company's* numbers, so the
+    page must refuse rather than display another company's dashboard. It points at the two pages that
+    are driven by the workspace's own data (Workspace dashboard, Capabilities) and calls ``st.stop``.
+    """
+    slug = selected_workspace(user)
+    if slug == DEFAULT_WORKSPACE:
+        return
+    st.info(
+        f"The curated Olist dashboards only apply to the demo workspace. **{slug}** is driven by the "
+        "KPI store generated from its own uploaded data — see **Workspace dashboard** and "
+        "**Capabilities** in the sidebar."
+    )
+    st.stop()
+
+
 def connections_for_demo() -> duckdb.DuckDBPyConnection:
     """The pre-existing demo connection helper, kept for the single-tenant pages.
 
@@ -111,6 +130,7 @@ def connections_for_demo() -> duckdb.DuckDBPyConnection:
 __all__ = [
     "connections_for_demo",
     "render_selector",
+    "require_demo_workspace",
     "selected_connection",
     "selected_workspace",
     "visible_slugs",
