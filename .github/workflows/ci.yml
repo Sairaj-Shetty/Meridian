@@ -109,7 +109,20 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Owner-only Windows ACLs hold for auth state and the audit log
-        run: python scripts/check_windows_acl.py
+        shell: bash
+        run: |
+          set +e
+          python scripts/check_windows_acl.py > acl-check.log 2>&1
+          status=$?
+          set -e
+          cat acl-check.log
+          if [ "$status" -ne 0 ]; then
+            # Surface the output as annotations so a failure is diagnosable from the checks API.
+            while IFS= read -r line; do
+              echo "::error::${line}"
+            done < acl-check.log
+            exit "$status"
+          fi
 
       - name: Platform, auth, isolation, CLI, onboarding and cross-platform tests
         run: >-
