@@ -20,9 +20,11 @@ the same functions the operating system's own tools use.
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import stat
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -51,6 +53,7 @@ _WINDOWS_TRUSTED_SIDS: Final[frozenset[str]] = frozenset(
 
 # Windows constants (advapi32).
 _SE_FILE_OBJECT: Final[int] = 1
+_OWNER_SECURITY_INFORMATION: Final[int] = 0x00000001
 _DACL_SECURITY_INFORMATION: Final[int] = 0x00000004
 _PROTECTED_DACL_SECURITY_INFORMATION: Final[int] = 0x80000000
 _SE_DACL_PROTECTED: Final[int] = 0x1000
@@ -61,6 +64,45 @@ _SDDL_REVISION_1: Final[int] = 1
 
 #: Lazy cache for the Win32 bindings (only ever populated on Windows).
 _WIN32: dict[str, Any] = {}
+
+
+# Structures used to read an ACL. ``ctypes.wintypes`` imports on every platform, so they live at
+# module level and the SID-pointer arithmetic below is unit-tested on Linux as well as Windows.
+class _AclSizeInformation(ctypes.Structure):
+    _fields_: ClassVar[list[tuple[str, Any]]] = [
+        ("AceCount", wintypes.DWORD),
+        ("AclBytesInUse", wintypes.DWORD),
+        ("AclBytesFree", wintypes.DWORD),
+    ]
+
+
+class _AceHeader(ctypes.Structure):
+    _fields_: ClassVar[list[tuple[str, Any]]] = [
+        ("AceType", wintypes.BYTE),
+        ("AceFlags", wintypes.BYTE),
+        ("AceSize", wintypes.WORD),
+    ]
+
+
+class _AccessAllowedAce(ctypes.Structure):
+    _fields_: ClassVar[list[tuple[str, Any]]] = [
+        ("Header", _AceHeader),
+        ("Mask", wintypes.DWORD),
+        ("SidStart", wintypes.DWORD),
+    ]
+
+
+def _sid_pointer(ace_pointer: ctypes.c_void_p) -> ctypes.c_void_p:
+    """The address of the SID inside an ACCESS_ALLOWED_ACE at ``ace_pointer``.
+
+    ``SidStart`` is declared as a ``DWORD`` because the SID is variable-length, so ctypes exposes it
+    as a Python ``int`` — ``ctypes.addressof(ace.SidStart)`` raises ``TypeError``. The address has
+    to be computed from the ACE address plus the field's byte offset.
+    """
+    base = ace_pointer.value if isinstance(ace_pointer, ctypes.c_void_p) else int(ace_pointer)
+    if not base:
+        raise ValueError("null ACE pointer")
+    return ctypes.c_void_p(base + _AccessAllowedAce.SidStart.offset)
 
 
 def is_windows() -> bool:
@@ -133,11 +175,12 @@ def symlink_unavailable(exc: BaseException) -> bool:
 
 # --------------------------------------------------------------------------------------- Win32
 def _win32() -> dict[str, Any]:
-    """Configure and cache the ``advapi32``/``kernel32`` bindings (Windows only)."""
+    """Configure and cache the ``advapi32``/``kernel32`` bindings (Windows only).
+
+    Never called at import time: ``ctypes.WinDLL`` does not exist off Windows.
+    """
     if _WIN32:
         return _WIN32
-    import ctypes
-    from ctypes import wintypes
 
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -205,33 +248,12 @@ def _win32() -> dict[str, Any]:
 
     advapi32.ConvertSidToStringSidW.argtypes = (
         ctypes.c_void_p,
-        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(ctypes.c_void_p),
     )
     advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
 
     kernel32.LocalFree.argtypes = (ctypes.c_void_p,)
     kernel32.LocalFree.restype = ctypes.c_void_p
-
-    class AclSizeInformation(ctypes.Structure):
-        _fields_: ClassVar[list[tuple[str, Any]]] = [
-            ("AceCount", wintypes.DWORD),
-            ("AclBytesInUse", wintypes.DWORD),
-            ("AclBytesFree", wintypes.DWORD),
-        ]
-
-    class AceHeader(ctypes.Structure):
-        _fields_: ClassVar[list[tuple[str, Any]]] = [
-            ("AceType", wintypes.BYTE),
-            ("AceFlags", wintypes.BYTE),
-            ("AceSize", wintypes.WORD),
-        ]
-
-    class AccessAllowedAce(ctypes.Structure):
-        _fields_: ClassVar[list[tuple[str, Any]]] = [
-            ("Header", AceHeader),
-            ("Mask", wintypes.DWORD),
-            ("SidStart", wintypes.DWORD),
-        ]
 
     _WIN32.update(
         {
@@ -239,9 +261,6 @@ def _win32() -> dict[str, Any]:
             "wintypes": wintypes,
             "advapi32": advapi32,
             "kernel32": kernel32,
-            "AclSizeInformation": AclSizeInformation,
-            "AceHeader": AceHeader,
-            "AccessAllowedAce": AccessAllowedAce,
         }
     )
     return _WIN32
@@ -250,17 +269,16 @@ def _win32() -> dict[str, Any]:
 def _windows_sid_to_string(sid_pointer: Any) -> str | None:
     api = _win32()
     ctypes = api["ctypes"]
-    wintypes = api["wintypes"]
     advapi32 = api["advapi32"]
     kernel32 = api["kernel32"]
 
-    buffer = wintypes.LPWSTR()
+    buffer = ctypes.c_void_p()
     if not advapi32.ConvertSidToStringSidW(sid_pointer, ctypes.byref(buffer)):
         return None
     try:
-        return str(buffer.value or "")
+        return ctypes.wstring_at(buffer.value) if buffer.value else ""
     finally:
-        kernel32.LocalFree(ctypes.cast(buffer, ctypes.c_void_p))
+        kernel32.LocalFree(buffer)
 
 
 def _windows_apply_sddl(path: Path, sddl: str, *, protect: bool = True) -> None:
@@ -334,9 +352,6 @@ def _windows_acl(path: Path) -> tuple[bool, bool, list[str], int, str]:
     wintypes = api["wintypes"]
     advapi32 = api["advapi32"]
     kernel32 = api["kernel32"]
-    AclSizeInformation = api["AclSizeInformation"]
-    AceHeader = api["AceHeader"]
-    AccessAllowedAce = api["AccessAllowedAce"]
 
     owner = ctypes.c_void_p()
     group = ctypes.c_void_p()
@@ -347,7 +362,7 @@ def _windows_acl(path: Path) -> tuple[bool, bool, list[str], int, str]:
     error = advapi32.GetNamedSecurityInfoW(
         name,
         _SE_FILE_OBJECT,
-        _DACL_SECURITY_INFORMATION,
+        _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
         ctypes.byref(owner),
         ctypes.byref(group),
         ctypes.byref(dacl),
@@ -367,7 +382,7 @@ def _windows_acl(path: Path) -> tuple[bool, bool, list[str], int, str]:
         if not dacl.value:
             return False, protected, [], 0, ""
 
-        size = AclSizeInformation()
+        size = _AclSizeInformation()
         if not advapi32.GetAclInformation(
             dacl, ctypes.byref(size), ctypes.sizeof(size), _ACL_SIZE_INFORMATION_CLASS
         ):
@@ -379,13 +394,11 @@ def _windows_acl(path: Path) -> tuple[bool, bool, list[str], int, str]:
             ace_pointer = ctypes.c_void_p()
             if not advapi32.GetAce(dacl, index, ctypes.byref(ace_pointer)):
                 return False, protected, [], 0, ""
-            header = ctypes.cast(ace_pointer, ctypes.POINTER(AceHeader)).contents
+            header = ctypes.cast(ace_pointer, ctypes.POINTER(_AceHeader)).contents
             if header.AceType == _ACCESS_ALLOWED_ACE_TYPE:
-                if header.AceSize < ctypes.sizeof(AccessAllowedAce):
+                if header.AceSize < ctypes.sizeof(_AccessAllowedAce):
                     return False, protected, [], 0, ""  # malformed: fail closed
-                ace = ctypes.cast(ace_pointer, ctypes.POINTER(AccessAllowedAce)).contents
-                sid_pointer = ctypes.c_void_p(ctypes.addressof(ace.SidStart))
-                allow_sids.append(_windows_sid_to_string(sid_pointer) or "")
+                allow_sids.append(_windows_sid_to_string(_sid_pointer(ace_pointer)) or "")
             else:
                 unexpected += 1  # deny, audit or system ACE: not something this module writes
         owner_sid = (_windows_sid_to_string(owner) or "") if owner.value else ""
@@ -395,7 +408,10 @@ def _windows_acl(path: Path) -> tuple[bool, bool, list[str], int, str]:
 
 
 def _windows_is_owner_only(path: Path) -> bool:
-    present, protected, allow_sids, unexpected, owner_sid = _windows_acl(path)
+    try:
+        present, protected, allow_sids, unexpected, owner_sid = _windows_acl(path)
+    except OSError:
+        return False
     return acl_is_owner_only(
         present=present,
         protected=protected,

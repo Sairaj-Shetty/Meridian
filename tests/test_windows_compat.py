@@ -139,6 +139,25 @@ def test_acl_policy_rejects_everything_else() -> None:
     assert not filepriv.acl_is_owner_only(**{**good, "allow_sids": []})
 
 
+def test_sid_pointer_is_the_ace_address_plus_the_sid_field_offset() -> None:
+    """Regression: ``ctypes.addressof(ace.SidStart)`` raises TypeError because SidStart is a DWORD.
+
+    A variable-length SID sits inline in an ACCESS_ALLOWED_ACE, so the SID pointer is the ACE base
+    plus the field offset — not ``addressof`` of the (int-valued) field. This reproduces the trap
+    without a Windows machine; the real Windows job calls the same helper.
+    """
+    import ctypes
+
+    buffer = (ctypes.c_byte * 64)()
+    base = ctypes.addressof(buffer)
+    sid = filepriv._sid_pointer(ctypes.c_void_p(base))
+    assert sid.value == base + filepriv._AccessAllowedAce.SidStart.offset
+    ace = ctypes.cast(buffer, ctypes.POINTER(filepriv._AccessAllowedAce)).contents
+    assert isinstance(ace.SidStart, int)
+    with pytest.raises(TypeError):
+        ctypes.addressof(ace.SidStart)
+
+
 @windows_only
 def test_windows_acl_is_actually_applied_and_verified(tmp_path: Path) -> None:
     """The real Win32 round-trip: apply the SDDL, then read the DACL back and check it."""
