@@ -83,8 +83,17 @@ class Settings:
     gemini_api_key: str | None = field(default=None, repr=False)
     ollama_host: str | None = field(default=None, repr=False)
     llm_provider: str = "auto"
+    #: Root of the multi-workspace tree (Phase 7). ``None`` keeps the single-tenant behaviour:
+    #: workspace paths are then resolved under ``data_dir / "workspaces"`` on demand, which is what
+    #: the Olist demo workspace does. Nothing in the Olist pipeline reads this.
+    workspaces_root: Path | None = None
 
     # ------------------------------------------------------------------ helpers
+    @property
+    def resolved_workspaces_root(self) -> Path:
+        """Where workspace directories live, whether or not ``workspaces_root`` was set."""
+        return self.workspaces_root or (self.data_dir / "workspaces")
+
     def ensure_dbt_profile(self) -> Path:
         """Make sure ``dbt_project/profiles.yml`` exists; return its path.
 
@@ -200,6 +209,9 @@ def get_settings(env_override: str | None = None) -> Settings:
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
         ollama_host=os.getenv("OLLAMA_HOST") or None,
         llm_provider=os.getenv("MERIDIAN_LLM_PROVIDER", "auto").strip().lower(),
+        workspaces_root=Path(os.environ["MERIDIAN_WORKSPACES_DIR"])
+        if os.getenv("MERIDIAN_WORKSPACES_DIR")
+        else None,
     )
     if settings.raw_source not in {"auto", "kaggle", "manual"}:
         raise ConfigError(f"MERIDIAN_RAW_SOURCE={settings.raw_source!r} must be auto|kaggle|manual")

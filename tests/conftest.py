@@ -31,6 +31,11 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "lakehouse: needs the real landed bronze data")
 
 
+# Fixtures for the real company datasets live in a helper module rather than in this file, because
+# they are used by one suite (tenant isolation) and would otherwise be imported by every test run.
+pytest_plugins = ["tests._company_data"]
+
+
 @pytest.fixture()
 def test_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     """A fully isolated Settings tree under ``tmp_path`` (no shared state between tests)."""
@@ -109,6 +114,21 @@ def _release_streamlit_connections():
     from app import ui
 
     ui.release_cached_connections()
+
+
+@pytest.fixture()
+def demo_warehouse() -> None:
+    """Skip when the Olist lakehouse is absent (a fresh clone, or CI before the e2e job).
+
+    The platform tests that assert *demo parity* need the real warehouse; the isolation and auth
+    tests do not, and use their own throwaway workspaces. Skipping with a reason keeps a fresh clone's
+    suite honest instead of red for a reason unrelated to the change.
+    """
+    from src.config import get_settings
+
+    path = get_settings().duckdb_path
+    if not path.is_file():
+        pytest.skip(f"no lakehouse at {path} — run `python -m src.run_pipeline ingest && dbt`")
 
 
 @pytest.fixture(scope="session")

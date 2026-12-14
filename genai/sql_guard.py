@@ -13,7 +13,7 @@ The checks, in order (all of them run, so a single answer can report every probl
    subquery smuggled in from `information_schema`.
 4. **Every column exists.** A hallucinated column is caught before the database raises, so the user
    is told "no such column" instead of seeing a raw binder error.
-5. **No PII columns** and no identifier-only projection (see ``catalog.IDENTIFIER_COLUMNS``).
+5. **No PII columns** and no identifier-only projection (the policy comes from the ``SchemaView``).
 6. **Is bounded**: a `LIMIT` is injected if absent, and an overflow of the row cap is an error.
 7. **Runs inside a deadline**, against a read-only connection, with a statement timeout.
 
@@ -34,12 +34,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from genai.catalog import (
-    ALLOWED_TABLES,
-    BLOCKED_COLUMNS,
-    PERSON_IDENTIFIERS,
-    Catalog,
-)
+from genai.catalog import Catalog
+from platform_core.schema_view import SchemaView
 
 #: Statement types an answer can legitimately need.
 ALLOWED_STATEMENTS: Final[tuple[type[exp.Expression], ...]] = (
@@ -124,14 +120,46 @@ class GuardedQuery:
         }
 
 
-def _relations(tree: exp.Expression) -> list[str]:
+def _olist_view_from(catalog: Catalog) -> SchemaView:
+    """Legacy adapter: an introspected Olist catalog becomes the demo workspace's view.
+
+    Only the *table names that were introspected* are allowed, intersected with the reviewed Olist
+    list, so passing a Catalog built for another warehouse cannot silently widen the surface.
+    """
+    from genai.catalog import ALLOWED_TABLES
+
+    base = SchemaView.olist_demo()
+    tables = frozenset(set(catalog.tables) & set(ALLOWED_TABLES))
+    return SchemaView(
+        workspace=base.workspace,
+        tables=tables,
+        columns_by_table={
+            name: tuple(info.columns) for name, info in catalog.tables.items() if name in tables
+        },
+        person_identifiers=base.person_identifiers,
+        business_identifiers=base.business_identifiers,
+        blocked_columns=base.blocked_columns,
+        data_window=base.data_window,
+    )
+
+
+def _relations(tree: exp.Expression, view: SchemaView) -> list[str]:
     names: list[str] = []
     for table in tree.find_all(exp.Table):
         name = table.name
         schema = table.db or ""
-        if schema and schema not in ALLOWED_SCHEMAS:
+        if schema and schema not in view.allowed_schemas:
             raise GuardError(
-                f"I can only read the curated gold schema — `{schema}.{name}` is off limits.",
+                f"I can only read this workspace's own tables — `{schema}.{name}` is off limits.",
+                code="schema",
+            )
+        # A two-part name naming a *database* (``other.main_gold.sales``) is a cross-workspace read.
+        # sqlglot puts the database in ``catalog``, which the check above does not see.
+        database = getattr(table, "catalog", "") or ""
+        if database:
+            raise GuardError(
+                f"I can only read this workspace — `{database}.{schema}.{name}` points at another "
+                "database, which is not allowed.",
                 code="schema",
             )
         if name.lower() in FORBIDDEN_FUNCTIONS:
@@ -139,10 +167,10 @@ def _relations(tree: exp.Expression) -> list[str]:
                 f"`{name}` is a system table function; Ask Meridian does not read files or catalogs.",
                 code="forbidden_relation",
             )
-        if name not in ALLOWED_TABLES:
+        if name not in view.tables:
             raise GuardError(
-                f"I do not have a table called `{name}`. Askable tables: "
-                + ", ".join(sorted(ALLOWED_TABLES))
+                f"I do not have a table called `{name}` in this workspace. Askable tables: "
+                + (", ".join(sorted(view.tables)) or "(none)")
                 + ".",
                 code="unknown_relation",
             )
@@ -166,17 +194,17 @@ def _check_functions(tree: exp.Expression) -> None:
             raise GuardError(f"`{name}` is not allowed in a generated answer.", code="forbidden_function")
 
 
-def _check_columns(tree: exp.Expression, catalog: Catalog) -> tuple[list[str], list[str]]:
-    known = catalog.column_names()
+def _check_columns(tree: exp.Expression, view: SchemaView) -> tuple[list[str], list[str]]:
+    known = view.column_names()
     used: list[str] = []
     problems: list[str] = []
     for column in tree.find_all(exp.Column):
         name = column.name
         if not name or column.is_star:
             continue
-        if name.lower() in BLOCKED_COLUMNS:
+        if name.lower() in view.blocked_columns:
             raise GuardError(
-                f"`{name}` is blocked: {BLOCKED_COLUMNS[name.lower()]}.",
+                f"`{name}` is blocked: {view.blocked_columns[name.lower()]}.",
                 code="pii",
             )
         if name not in known:
@@ -205,7 +233,7 @@ def _enforce_limit(tree: exp.Select, limit: int) -> tuple[exp.Expression, int | 
 
 def validate(
     sql: str,
-    catalog: Catalog,
+    catalog: Catalog | SchemaView,
     *,
     row_limit: int = DEFAULT_LIMIT,
     allow_identifiers: bool = False,
@@ -214,11 +242,14 @@ def validate(
 
     Args:
         sql: candidate SQL, usually model output.
-        catalog: the allow-listed schema.
+        catalog: the allow-list for **one** workspace — a :class:`platform_core.schema_view.SchemaView`.
+            A legacy :class:`genai.catalog.Catalog` is accepted and converted using the Olist policy,
+            which keeps every pre-Phase-7 call site (and its tests) working unchanged.
         row_limit: hard cap on rows returned; a larger literal LIMIT is rewritten.
         allow_identifiers: permit identifier columns (used only by the evaluation harness, which
             asks "does this row exist" questions — never by the chat surface).
     """
+    view = catalog if isinstance(catalog, SchemaView) else _olist_view_from(catalog)
     text = (sql or "").strip()
     if not text:
         raise GuardError("The model returned nothing to run.", code="empty")
@@ -255,7 +286,7 @@ def validate(
     if select is None:  # pragma: no cover - defensive; every allowed type wraps a SELECT
         raise GuardError("That statement does not produce a result set.", code="not_a_select")
 
-    relations = _relations(tree)
+    relations = _relations(tree, view)
     if not relations:
         raise GuardError(
             "That answer did not read any table, which cannot answer a business question.",
@@ -263,7 +294,7 @@ def validate(
         )
     _check_functions(tree)
 
-    used, problems = _check_columns(tree, catalog)
+    used, problems = _check_columns(tree, view)
     aliases = _alias_names(tree)
     unknown = [name for name in problems if name not in aliases]
     if unknown:
@@ -281,7 +312,7 @@ def validate(
             for projection in select.expressions
             for column in projection.find_all(exp.Column)
         }
-        bare_ids = selected & PERSON_IDENTIFIERS
+        bare_ids = selected & view.person_identifiers
         # An identifier inside an aggregate (count(distinct customer_unique_id)) is fine: it is
         # summarised, not exposed. Only a bare projection leaks rows.
         if bare_ids:
@@ -291,7 +322,7 @@ def validate(
                 if not projection.find(exp.AggFunc)
                 for column in projection.find_all(exp.Column)
             }
-            leaks = sorted(bare & PERSON_IDENTIFIERS)
+            leaks = sorted(bare & view.person_identifiers)
             if leaks:
                 raise GuardError(
                     f"`{leaks[0]}` identifies an individual, so it cannot be listed on its own — an "
