@@ -34,6 +34,7 @@ from genai import sql_guard
 from genai.catalog import Catalog, build_catalog
 from genai.providers import CANNOT_ANSWER, Provider, ProviderError, RuleBasedProvider
 from genai.sql_guard import DEFAULT_LIMIT, GuardError
+from platform_core.schema_view import SchemaView
 
 #: Guard failures a retry can plausibly fix. Execution errors are excluded on purpose.
 RETRYABLE: Final[frozenset[str]] = frozenset({"unknown_column", "parse_error", "not_a_select", "no_relation"})
@@ -243,6 +244,13 @@ class AskMeridian:
     catalog: Catalog
     ledger: ledger_module.Ledger | None = None
     row_limit: int = DEFAULT_LIMIT
+    #: Phase 7: the allow-list for the workspace this assistant was opened against. ``None`` means
+    #: "derive the Olist view from ``catalog``", which is exactly the pre-Phase-7 behaviour.
+    schema_view: SchemaView | None = None
+
+    def _view(self):
+        """The allow-list to enforce. Always a ``SchemaView``, never a bare Catalog."""
+        return self.schema_view or self.catalog
 
     @classmethod
     def from_connection(
@@ -252,11 +260,23 @@ class AskMeridian:
         provider: Provider | None = None,
         record: bool = True,
         store: dict[str, Any] | None = None,
+        schema_view: SchemaView | None = None,
     ) -> AskMeridian:
+        """Build an assistant on ``conn``.
+
+        ``schema_view`` binds the assistant to one workspace's allow-list. When it is omitted the
+        assistant behaves exactly as it did before Phase 7 (Olist policy derived from the catalogue),
+        which is what every existing call site and test does.
+        """
         from genai.providers import get_provider
 
         ledger = ledger_module.default_ledger() if record else None
-        return cls(provider=provider or get_provider(), catalog=build_catalog(conn, store=store), ledger=ledger)
+        return cls(
+            provider=provider or get_provider(),
+            catalog=build_catalog(conn, store=store),
+            ledger=ledger,
+            schema_view=schema_view,
+        )
 
     # ------------------------------------------------------------------ main entry
     def ask(
@@ -299,7 +319,7 @@ class AskMeridian:
 
             answer.original_sql = sql
             try:
-                guarded = sql_guard.validate(sql, self.catalog, row_limit=self.row_limit)
+                guarded = sql_guard.validate(sql, self._view(), row_limit=self.row_limit)
             except GuardError as exc:
                 answer.status = "refused"
                 answer.guard_code = exc.code

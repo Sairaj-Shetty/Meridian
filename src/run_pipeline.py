@@ -348,8 +348,16 @@ def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
     question = " ".join(args.question)
     conn = duckdb.connect(str(settings.duckdb_path), read_only=True)
     try:
+        # Phase 7: the CLI asks as the demo workspace, with that workspace's allow-list passed
+        # explicitly. Same policy as before, but now the policy is a value rather than an import, so
+        # this path cannot silently widen when another workspace is added.
+        from platform_core.schema_view import SchemaView
+
         session = ask_agent.AskMeridian.from_connection(
-            conn, provider=providers.get_provider(offline=args.offline), record=True
+            conn,
+            provider=providers.get_provider(offline=args.offline),
+            record=True,
+            schema_view=SchemaView.olist_demo(conn),
         )
         answer = session.ask(question, conn)
     finally:
