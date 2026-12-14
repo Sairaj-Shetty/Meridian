@@ -1,0 +1,142 @@
+name: retrain
+
+# Drift-triggered retraining. Runs weekly (and on demand), measures drift *live*, and only trains
+# when drift crosses the trigger or the champion has fallen below its skill floor.
+#
+# Two deliberate non-features:
+#
+#  * It never merges and never pushes a model alias change to `main`. A scheduled job that can
+#    rewrite production on its own is an incident waiting for a date. It opens/reuses a pull request
+#    with the refreshed reports and a retrain decision, and a human merges.
+#  * It does not train by default. `src.dataops retrain` returns `no_action` when drift is under the
+#    trigger, so a green weekly run means "we looked and nothing needed to change", not "we quietly
+#    retrained and the badge is green".
+
+on:
+  schedule:
+    - cron: "30 5 * * 1" # Mondays 05:30 UTC, after the daily pipeline
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Train even when drift is below the trigger"
+        type: boolean
+        default: false
+      drift_threshold:
+        description: "Share of columns shifted that triggers a retrain"
+        type: string
+        default: "0.25"
+      open_pr:
+        description: "Open/refresh a PR with the retrain reports"
+        type: boolean
+        default: true
+
+concurrency:
+  group: retrain
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.11"
+  MERIDIAN_ENV: prod
+  MERIDIAN_DUCKDB_PATH: ${{ github.workspace }}/data/lakehouse/meridian.duckdb
+  MERIDIAN_REPORTS_DIR: ${{ github.workspace }}/reports
+  MLFLOW_TRACKING_URI: ${{ github.workspace }}/mlruns
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Restore bronze from cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/bronze
+          key: bronze-${{ hashFiles('src/contracts.py', 'ingest/**') }}-${{ github.run_id }}
+          restore-keys: |
+            bronze-${{ hashFiles('src/contracts.py', 'ingest/**') }}-
+
+      # A retrain run without a warehouse must fail here, loudly, not "succeed" because the model
+      # step was skipped. Preflight is the cheapest honest check.
+      - name: Preflight — the lakehouse must be present and queryable
+        run: python -m src.dataops preflight
+
+      - name: Drift check (live, not from a committed report)
+        id: drift
+        run: |
+          mkdir -p reports/acceptance/retrain
+          python -m src.dataops retrain \
+            --model delivery_risk \
+            --drift-threshold "${{ inputs.drift_threshold || '0.25' }}" \
+            ${{ inputs.force == 'true' && '--force' || '' }} \
+            --json > reports/acceptance/retrain/decision.json
+          python - <<'PY' | tee /tmp/decision.txt
+          import json, pathlib
+          d = json.loads(pathlib.Path("reports/acceptance/retrain/decision.json").read_text())
+          print(f"decision={d.get('decision')}")
+          print(f"trained={str(d.get('trained', False)).lower()}")
+          print(f"registered={str(d.get('registered', False)).lower()}")
+          PY
+          cat /tmp/decision.txt >> "$GITHUB_OUTPUT"
+
+      - name: Upload retrain evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrain-${{ github.run_id }}
+          path: |
+            reports/acceptance/retrain/
+            reports/ml/
+          retention-days: 30
+
+      - name: Open a PR when a model actually changed
+        if: ${{ steps.drift.outputs.trained == 'true' && (inputs.open_pr != 'false' || github.event_name == 'schedule') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="retrain/drift-${GITHUB_RUN_ID}"
+          git config user.name  "meridian-retrain-bot"
+          git config user.email "retrain-bot@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add reports/ml reports/acceptance/retrain
+          if git diff --cached --quiet; then
+            echo "No report changes to propose; nothing to open."
+            exit 0
+          fi
+          git commit -m "chore(retrain): drift-triggered retrain ${GITHUB_RUN_ID}"
+          git push origin "$BRANCH"
+          gh pr create \
+            --title "retrain: drift-triggered candidate ${GITHUB_RUN_ID}" \
+            --body-file reports/acceptance/retrain/decision.json \
+            --label retrain || gh pr list --head "$BRANCH" --json url -q '.[0].url'
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Meridian retrain — ${GITHUB_RUN_ID}"
+            echo
+            echo "Decision: **${{ steps.drift.outputs.decision || 'unknown' }}**"
+            echo
+            if [ -f reports/acceptance/retrain/decision.json ]; then
+              echo '```json'
+              cat reports/acceptance/retrain/decision.json
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

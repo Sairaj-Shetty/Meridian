@@ -1,0 +1,122 @@
+name: deploy
+
+# Deployment gate. This workflow does not deploy — it proves that a deploy *would* serve.
+#
+# Why it exists in this repo at all: "we deployed it" is not verifiable from a portfolio branch,
+# and a screenshot of a Streamlit page is not evidence either. What is verifiable is the preflight:
+# the warehouse is present, gold is queryable, the SQL guard still refuses writes, all 33 KPI
+# definitions exist, and the champion model clears its skill floor. If those six checks pass, the
+# app has something correct to show; if they fail, deploying would publish a blank or wrong page.
+#
+# The Streamlit Community Cloud path is declarative (a repo connected to cloud.streamlit.io builds
+# from `app/streamlit_app.py`); there is no API call to make from here, so this workflow records the
+# evidence and the exact preconditions rather than pretending to push a button.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Where the preflight is being run for"
+        type: choice
+        options: [streamlit-community-cloud, container, local]
+        default: container
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "src/**"
+      - ".streamlit/**"
+      - "Dockerfile"
+      - "docker-compose.yml"
+      - ".github/workflows/deploy.yml"
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.11"
+  MERIDIAN_ENV: prod
+  MERIDIAN_DUCKDB_PATH: ${{ github.workspace }}/data/lakehouse/meridian.duckdb
+  MERIDIAN_DATA_DIR: ${{ github.workspace }}/data
+  MERIDIAN_REPORTS_DIR: ${{ github.workspace }}/reports
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      # A deployment needs a warehouse. The repo does not ship one (Kaggle licence), so this job
+      # restores the bronze cache from the scheduled pipeline and rebuilds gold. If the cache is
+      # empty this step fails — correctly: you cannot preflight a deployment with no data.
+      - name: Restore bronze from cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/bronze
+          key: bronze-${{ hashFiles('src/contracts.py', 'ingest/**') }}-${{ github.run_id }}
+          restore-keys: |
+            bronze-${{ hashFiles('src/contracts.py', 'ingest/**') }}-
+          fail-on-cache-miss: true
+
+      - name: Build silver + gold from the cached bronze
+        run: python -m src.run_pipeline dbt
+
+      - name: Preflight — six checks (warehouse, gold, guard, guard-blocks-writes, KPIs, model)
+        run: python -m src.dataops preflight | tee reports/acceptance/deploy/preflight.txt
+
+      - name: Freshness must be inside SLA before the app is served
+        run: python -m src.dataops freshness
+
+      - name: App renders headless (the same script runner the browser uses)
+        run: pytest -q tests/test_genai.py tests/test_kpis.py -k "page"
+
+      - name: Deployment contract (11 static checks — same list as the acceptance log)
+        run: |
+          python - <<'PY'
+          import pathlib, re, sys
+          cfg = pathlib.Path(".streamlit/config.toml").read_text()
+          dockerfile = pathlib.Path("Dockerfile").read_text()
+          compose = pathlib.Path("docker-compose.yml").read_text()
+          checks = {
+              "streamlit binds 0.0.0.0 (a proxy cannot reach 127.0.0.1)": 'address = "0.0.0.0"' in cfg,
+              "streamlit headless (no browser launch in a container)": "headless = true" in cfg,
+              "streamlit port 8501": "port = 8501" in cfg,
+              "usage stats disabled": "gatherUsageStats = false" in cfg,
+              "Dockerfile EXPOSE 8501": bool(re.search(r"^EXPOSE 8501$", dockerfile, re.M)),
+              "Dockerfile healthcheck runs the preflight": bool(re.search(r"src\.dataops\s+preflight", dockerfile)),
+              "Dockerfile runs as non-root": "USER meridian" in dockerfile,
+              "Dockerfile installs runtime requirements only": "requirements.txt" in dockerfile and "requirements-dev" not in dockerfile,
+              "compose publishes 8501": '"8501:8501"' in compose,
+              "compose mounts the warehouse (not baked into the image)": "./data:/app/data" in compose,
+              "no streamlit secrets committed": not pathlib.Path(".streamlit/secrets.toml").exists(),
+          }
+          for name, ok in checks.items():
+              print(("PASS " if ok else "FAIL ") + name)
+          print(f"\n{sum(checks.values())}/{len(checks)} deployment-contract checks pass")
+          sys.exit(0 if all(checks.values()) else 1)
+          PY
+
+      - name: Upload the preflight evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-preflight-${{ github.run_id }}
+          path: reports/acceptance/deploy/
+          retention-days: 30

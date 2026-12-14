@@ -1,0 +1,14 @@
+=== ruff check . ===
+All checks passed!
+exit=0
+
+=== pytest -q (full suite, MERIDIAN_ENV=dev) ===
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+223 passed, 5 warnings in 195.64s (0:03:15)
+
+=== pytest -q -m 'not lakehouse and not slow' (the CI fast job) ===
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+153 passed, 70 deselected, 5 warnings in 17.72s
+
+=== dbt build (models + schema tests + business tests) ===
+PASS=138 WARN=0 ERROR=0 SKIP=0 TOTAL=138

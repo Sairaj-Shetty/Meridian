@@ -48,10 +48,54 @@ jobs:
           MERIDIAN_LOGS_DIR: ${{ github.workspace }}/logs
         run: pytest -q -m "not lakehouse and not slow"
 
+  # Phase 6 gate: the repository-level DataOps checks must run on a bare checkout. No warehouse
+  # exists here, so `--allow-missing` turns "no lakehouse" (and an absent bronze layer) into
+  # *skipped* — while the secret scan still runs and still fails the job when it finds a credential.
+  #
+  # Why not `--fail-on warning` here: `model.drift` legitimately warns at 22% (below the 25%
+  # retrain trigger but above zero). Failing every push on a true warning trains people to ignore
+  # the job. The drift threshold is enforced where it means something — in `retrain.yml`.
+  dataops-gates:
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Secret scan + repository gates (no warehouse required)
+        run: python -m src.dataops gate --allow-missing --fail-on critical
+
+      # The workflow files are code. Parse them, and assert the exit-code contract that makes a gate
+      # a gate: an absent warehouse MUST fail `gate` and `preflight` when --allow-missing is not set.
+      - name: Workflows parse and the gates fail closed
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys, yaml
+          for path in sorted(pathlib.Path(".github/workflows").glob("*.yml")):
+              yaml.safe_load(path.read_text())
+              print(f"parsed {path}")
+          env = {"MERIDIAN_ENV": "ci", "MERIDIAN_DUCKDB_PATH": "/tmp/absent/meridian.duckdb",
+                 "PATH": "/usr/local/bin:/usr/bin:/bin"}
+          for argv in (["gate"], ["preflight"], ["freshness"]):
+              code = subprocess.run([sys.executable, "-m", "src.dataops", *argv], env=env,
+                                    capture_output=True).returncode
+              assert code != 0, f"`dataops {' '.join(argv)}` exited 0 with no warehouse"
+              print(f"{argv[0]:9s} fails closed (exit {code})")
+          PY
+
   # Full medallion build on real data. Requires the Olist CSVs as repo secrets (Kaggle licence
   # forbids committing them) and MERIDIAN_RUN_E2E=true, otherwise it self-skips with a message.
   bronze-silver-gold-e2e:
-    needs: lint-and-test
+    needs: [lint-and-test, dataops-gates]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     if: ${{ vars.MERIDIAN_RUN_E2E == 'true' }}

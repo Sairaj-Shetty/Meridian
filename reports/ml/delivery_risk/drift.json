@@ -290,5 +290,23 @@
     "Olist is a static export: 'current' means a later time window of the same file, not a live feed. This is the honest analogue of production monitoring, and the machinery is what a live deployment would run unchanged.",
     "PSI thresholds: <0.10 stable, 0.10-0.25 watch, >0.25 shifted (standard banding).",
     "Categorical columns use a chi-square homogeneity test; p<0.01 is flagged as shifted."
-  ]
+  ],
+  "summary": {
+    "shifted": [
+      "avg_seller_sla_days",
+      "max_seller_sla_days",
+      "seller_prior_avg_days",
+      "month_of_year",
+      "primary_payment_type",
+      "weight_band",
+      "primary_category"
+    ],
+    "watching": [
+      "promised_days",
+      "seller_prior_late_rate",
+      "customer_state"
+    ],
+    "columns_tested": 32,
+    "share_shifted": 0.2188
+  }
 }
