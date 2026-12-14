@@ -83,6 +83,72 @@ jobs:
       - name: Cross-tenant isolation against two real datasets
         run: pytest -q -rs tests/test_tenant_isolation.py
 
+  # Cross-platform gate: the same security and storage properties on a real Windows runner.
+  #
+  # The three tests that failed on a stock Windows 11 machine (symlink creation needs a privilege,
+  # and `chmod` does not restrict access there) cannot be fully exercised on a Linux runner: the
+  # Win32 ACL calls only exist on Windows. This job runs the affected suites for real, so Windows
+  # support is *verified* rather than asserted, and asserts the ACL is actually owner-only.
+  windows-compat:
+    needs: lint-and-test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Lets the real-dataset fixtures fetch from the GitHub API without the anonymous rate limit.
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Owner-only Windows ACLs hold for auth state and the audit log
+        shell: bash
+        run: |
+          set +e
+          python scripts/check_windows_acl.py > acl-check.log 2>&1
+          status=$?
+          set -e
+          cat acl-check.log
+          if [ "$status" -ne 0 ]; then
+            # Surface the output as annotations so a failure is diagnosable from the checks API.
+            while IFS= read -r line; do
+              echo "::error::${line}"
+            done < acl-check.log
+            exit "$status"
+          fi
+
+      - name: Platform, auth, isolation, CLI, onboarding and cross-platform tests
+        shell: bash
+        run: |
+          set +e
+          pytest -q -rs \
+            tests/test_windows_compat.py \
+            tests/test_auth.py \
+            tests/test_platform.py \
+            tests/test_platform_cli.py \
+            tests/test_tenant_isolation.py \
+            tests/test_onboarding_core.py \
+            tests/test_onboarding_publish.py \
+            tests/test_onboarding_cli.py > pytest-windows.log 2>&1
+          status=$?
+          set -e
+          cat pytest-windows.log
+          # Emit the summary as an annotation so the Windows counts are readable from the checks API.
+          summary=$(grep -E "passed|failed" pytest-windows.log | tail -1)
+          if [ "$status" -eq 0 ]; then
+            echo "::notice::windows-compat pytest: ${summary}"
+          else
+            while IFS= read -r line; do echo "::error::${line}"; done < pytest-windows.log
+            exit "$status"
+          fi
+
   # Phase 6 gate: the repository-level DataOps checks must run on a bare checkout. No warehouse
   # exists here, so `--allow-missing` turns "no lakehouse" (and an absent bronze layer) into
   # *skipped* — while the secret scan still runs and still fails the job when it finds a credential.

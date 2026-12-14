@@ -2,7 +2,8 @@
 
 **What this is.** A PBKDF2-HMAC-SHA256 password store, salted per user, with a configurable iteration
 count, constant-time verification, transparent re-hashing when the cost factor changes, a JSON-file
-user store written atomically with ``0600`` permissions, and opaque session tokens with a fixed
+user store written atomically and restricted to its owner (``0600`` on POSIX; a protected owner-only
+DACL on Windows — see :mod:`platform_core.security.filepriv`), and opaque session tokens with a fixed
 lifetime and idle timeout. It is enough to run a multi-workspace demo where a reviewer can log in as
 two different companies and prove isolation.
 
@@ -41,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
+from platform_core.security.filepriv import restrict_to_owner
 from platform_core.workspace import validate_slug
 
 #: OWASP's floor for PBKDF2-HMAC-SHA256 is 600,000 iterations (2023 guidance). The default here is
@@ -228,13 +230,23 @@ class LocalAuth:
 
     def _write(self, path: Path, payload: dict) -> None:
         tmp = path.with_suffix(".tmp")
-        # 0600: the user file holds password hashes, the session file holds token digests. Neither is
-        # world-readable, and neither is ever committed (data/ is gitignored).
+        # Owner-only: the user file holds password hashes, the session file holds token digests.
+        # Neither is world-readable, and neither is ever committed (data/ is gitignored).
+        # On POSIX the 0600 mode is set at creation *and* re-applied after the rename (os.open's mode
+        # is masked by umask and does not follow a replace); on Windows the mode argument is ignored
+        # by the OS, so the file is restricted to its owner with an explicit protected DACL instead.
         handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            # Restrict before the digest is written, so the file is never owner-readable-only *after*
+            # the fact on a filesystem where the creation mode is masked or ignored.
+            restrict_to_owner(tmp)
+        except BaseException:
+            os.close(handle)
+            raise
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, indent=2)
         tmp.replace(path)
-        Path(path).chmod(0o600)
+        restrict_to_owner(path)
 
     # ---------------------------------------------------------------- users
     def users(self) -> dict[str, User]:

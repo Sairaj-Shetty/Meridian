@@ -12,6 +12,10 @@ has different retention rules.
 Writes append with ``O_APPEND`` and a single ``write`` per record so concurrent writers cannot
 interleave a line. The log is plain JSONL: grep-able in an incident, parseable in a spreadsheet, and
 it needs no database.
+
+The log file is private to its owner: ``0600`` on POSIX, and on Windows a protected DACL granting
+only the owner, ``SYSTEM`` and ``Administrators`` (:mod:`platform_core.security.filepriv`). ``chmod``
+does not restrict access on Windows, so the Windows path sets the ACL explicitly.
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
+
+from platform_core.security.filepriv import restrict_to_owner
 
 AUDIT_FILENAME: Final[str] = "audit.jsonl"
 
@@ -78,8 +84,14 @@ class AuditLog:
         payload = json.dumps(event.as_dict(), sort_keys=True) + "\n"
         # One write per record with O_APPEND: no read-modify-write, so two processes cannot corrupt
         # each other's lines and no record is ever partially overwritten.
+        created = not self.path.exists()
         handle = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
+            # The 0600 mode passed to os.open is masked by the umask and ignored by Windows. On a new
+            # file (and always on Windows, where an existing log may have been created with inherited
+            # permissions) apply the real owner-only restriction before the record is written.
+            if created or os.name == "nt":
+                restrict_to_owner(self.path)
             os.write(handle, payload.encode("utf-8"))
         finally:
             os.close(handle)

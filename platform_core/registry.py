@@ -12,7 +12,6 @@ landing workspace. Nothing about it is special-cased in this module.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -143,8 +142,12 @@ class WorkspaceRegistry:
         import shutil
 
         # Resolve again immediately before deleting: never delete through a symlink.
+        # `is_relative_to` compares path components (case-insensitively on Windows) rather than
+        # string prefixes, so the check is right on both separators and cannot be fooled by a sibling
+        # directory whose name happens to share a prefix ("/workspaces-old" vs "/workspaces").
         target = directory.resolve()
-        if not str(target).startswith(str(self.root.resolve()) + os.sep):
+        root = self.root.resolve()
+        if target == root or not target.is_relative_to(root):
             raise WorkspaceError("Refusing to delete a directory outside the workspaces root.")
         shutil.rmtree(target)
 

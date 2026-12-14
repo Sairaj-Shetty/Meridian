@@ -6,6 +6,7 @@ The three modules answer three different questions and are deliberately not merg
 * ``auth``       — *who is this?* (credentials → session)
 * ``rbac``       — *may they do this, here?* (session + action + workspace)
 * ``audit``      — *what happened?* (append-only record, refusals included)
+* ``filepriv``   — owner-only file permissions on POSIX (``0600``) and Windows (a protected DACL)
 
 The isolation guarantee itself lives in :mod:`platform_core.workspace` (one database file per company);
 these modules make the *intent* machine-checkable so a UI bug cannot become a data leak.
@@ -13,4 +14,4 @@ these modules make the *intent* machine-checkable so a UI bug cannot become a da
 
 from __future__ import annotations
 
-__all__ = ["audit", "auth", "rbac"]
+__all__ = ["audit", "auth", "filepriv", "rbac"]
