@@ -42,6 +42,26 @@ DATASETS = {
         "rows": 7043,
         "key_columns": ["customerID", "tenure", "Contract", "MonthlyCharges", "Churn"],
     },
+    # Phase 8: real Excel workbook (three sheets, one with a different column count) and a real
+    # related pair (airport traffic + flight paths) whose shared key is the IATA code.
+    "supermarket_xlsx": {
+        "path": "supermarket_sales.xlsx",
+        "filename": "supermarket_sales.xlsx",
+        "rows": 1000,
+        "key_columns": ["Invoice ID", "Total", "Date"],
+    },
+    "airports": {
+        "path": "2011_february_us_airport_traffic.csv",
+        "filename": "airports.csv",
+        "rows": 221,
+        "key_columns": ["iata", "city", "cnt"],
+    },
+    "flights": {
+        "path": "2011_february_aa_flight_paths.csv",
+        "filename": "flights.csv",
+        "rows": 178,
+        "key_columns": ["airport1", "airport2", "cnt"],
+    },
 }
 
 
@@ -131,8 +151,23 @@ def telco_csv() -> Path:
     return fetch_dataset("telco")
 
 
+@pytest.fixture(scope="session")
+def supermarket_xlsx() -> Path:
+    return fetch_dataset("supermarket_xlsx")
+
+
+@pytest.fixture(scope="session")
+def airport_csv() -> Path:
+    return fetch_dataset("airports")
+
+
+@pytest.fixture(scope="session")
+def flight_csv() -> Path:
+    return fetch_dataset("flights")
+
+
 #: Fixtures live in a non-test module, so they are registered as a plugin by conftest.py.
-company_data_fixtures = [supermarket_csv, telco_csv]
+company_data_fixtures = [supermarket_csv, telco_csv, supermarket_xlsx, airport_csv, flight_csv]
 
 
 def load_into_workspace(workspace, csv_path: Path, table: str) -> int:

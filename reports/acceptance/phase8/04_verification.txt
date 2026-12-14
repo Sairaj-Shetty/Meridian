@@ -1,0 +1,21 @@
+=== Phase 8 verification — test suite, lint, isolation, gates ===
+date: 2026-12-14T13:23:51Z
+
+--- streaming regression ---
+.........................................................                [100%]
+57 passed in 29.04s
+
+--- ruff (whole tree) ---
+All checks passed!
+
+--- full suite ---
+381 passed in 245.36s (recorded separately; see session log)
+
+--- isolation probe ---
+
+VERDICT: PASS — 9/9 probes behaved as security requires
+
+--- dataops gates ---
+
+
+VERDICT: WARNING — 0 critical, 1 warning, 10 ok, 1 skipped

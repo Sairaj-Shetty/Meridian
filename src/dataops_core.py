@@ -42,6 +42,10 @@ DEFAULT_MAX_AGE_DAYS: Final = float(os.getenv("MERIDIAN_FRESHNESS_DAYS", "30"))
 
 SEVERITY_ORDER: Final[dict[str, int]] = {"ok": 0, "skipped": 0, "warning": 1, "critical": 2}
 
+#: Phase 8: the quality floor below which a published dataset raises a *warning* (not a failure —
+#: a company may knowingly publish a rough dataset, but the gate must say so).
+ONBOARDING_QUALITY_FLOOR: Final[float] = 60.0
+
 
 @dataclass(slots=True)
 class Check:
@@ -401,6 +405,171 @@ def _gate_secrets(report: GateReport) -> None:
         report.add(Check("security.secrets", "ok", "no credential-shaped assignment in tracked text files", group="security"))
 
 
+def _gate_onboarding(settings: Settings, report: GateReport) -> None:  # noqa: ARG001
+    """Phase 8: every uploaded workspace's catalogue must be coherent and safe to query.
+
+    Three checks, each a *fail-able* gate rather than an informational line:
+
+    * **``workspace.catalogue``** — each uploaded workspace's semantic catalogue loads and every
+      published dataset points at a version table that exists in that workspace's own database. A
+      dangling version is a dataset that can no longer be read.
+    * **``workspace.quality``** — every published dataset's quality score is at or above the floor
+      (:data:`ONBOARDING_QUALITY_FLOOR`). A dataset published below the floor is a warning, not a
+      failure: a company may knowingly publish a rough dataset, but it must not be silent about it.
+    * **``workspace.unconfirmed``** — no *published* dataset has a critical mapping still
+      unconfirmed. This one is critical: the publisher refuses it, so reaching this state means
+      somebody bypassed the publisher, which is exactly what a gate is for.
+
+    The demo workspace is skipped: it is pipeline output, not an onboarded dataset, and has no
+    catalogue. A machine with no uploaded workspaces is also ``skipped`` against the *second* half of
+    the check, never ``ok`` — the absence of an upload and an upload that passed are different facts.
+    """
+    from platform_core.registry import default_registry
+    from platform_core.semantic import Catalogue, critical_unconfirmed
+
+    try:
+        registry = default_registry()
+        workspaces = [w for w in registry.list_workspaces() if w.kind != "builtin"]
+    except Exception as exc:  # pragma: no cover - an unreadable registry must surface, not hide
+        report.add(Check("workspace.catalogue", "warning", f"could not list workspaces: {exc}"[:160], group="onboarding"))
+        return
+
+    if not workspaces:
+        report.add(
+            Check(
+                "workspace.catalogue",
+                "skipped",
+                "no uploaded workspaces yet — nothing onboarded to check",
+                group="onboarding",
+            )
+        )
+        return
+
+    quality_floor = ONBOARDING_QUALITY_FLOOR
+    catalogue_problems: list[str] = []
+    unconfirmed: list[str] = []
+    below_floor: list[str] = []
+    published_total = 0
+
+    for workspace in workspaces:
+        try:
+            catalogue = Catalogue.load(workspace)
+        except Exception as exc:
+            catalogue_problems.append(f"{workspace.slug}: catalogue unreadable ({exc})"[:120])
+            continue
+        if not catalogue.datasets:
+            continue
+        connection = None
+        try:
+            connection = workspace.connect()
+            for name, entry in catalogue.datasets.items():
+                if entry.status == "removed":
+                    continue
+                if entry.status != "published":
+                    continue
+                published_total += 1
+                latest = max((v.version for v in entry.versions), default=0)
+                if latest and not entry.versions[-1].table:
+                    catalogue_problems.append(f"{workspace.slug}/{name}: version metadata is incomplete")
+                if entry.current_version:
+                    try:
+                        found = connection.execute(
+                            "SELECT table_name FROM duckdb_tables() WHERE schema_name = 'main_versions'"
+                        ).fetchall()
+                        present = {row[0] for row in found}
+                        expected = f"{name}__v{entry.current_version}"
+                        if expected not in present:
+                            catalogue_problems.append(f"{workspace.slug}/{name}: missing version table {expected}")
+                    except duckdb.Error as exc:
+                        catalogue_problems.append(f"{workspace.slug}/{name}: could not introspect ({exc})"[:120])
+                pending = critical_unconfirmed(entry)
+                if pending:
+                    unconfirmed.append(
+                        f"{workspace.slug}/{name}: " + ", ".join(f"{p.column} ({p.kind})" for p in pending)
+                    )
+                if entry.quality_score < quality_floor:
+                    below_floor.append(f"{workspace.slug}/{name}: {entry.quality_score:.1f} < {quality_floor:.0f}")
+        except Exception as exc:
+            catalogue_problems.append(f"{workspace.slug}: unreadable warehouse ({exc})"[:120])
+        finally:
+            if connection is not None:
+                connection.close()
+
+    if not published_total:
+        report.add(
+            Check(
+                "workspace.catalogue",
+                "skipped",
+                "uploaded workspaces exist but no dataset is published yet",
+                group="onboarding",
+            )
+        )
+        return
+
+    if catalogue_problems:
+        report.add(
+            Check(
+                "workspace.catalogue",
+                "critical",
+                f"{len(catalogue_problems)} published dataset(s) are inconsistent: {catalogue_problems[:3]}",
+                value=catalogue_problems[:10],
+                group="onboarding",
+            )
+        )
+    else:
+        report.add(
+            Check(
+                "workspace.catalogue",
+                "ok",
+                f"{published_total} published dataset(s) across {len(workspaces)} workspace(s) are consistent",
+                value=published_total,
+                group="onboarding",
+            )
+        )
+
+    if below_floor:
+        report.add(
+            Check(
+                "workspace.quality",
+                "warning",
+                f"{len(below_floor)} published dataset(s) below the quality floor {quality_floor:.0f}: {below_floor[:3]}",
+                value=below_floor[:10],
+                group="onboarding",
+            )
+        )
+    else:
+        report.add(
+            Check(
+                "workspace.quality",
+                "ok",
+                f"every published dataset clears the quality floor ({quality_floor:.0f})",
+                value=published_total,
+                group="onboarding",
+            )
+        )
+
+    if unconfirmed:
+        report.add(
+            Check(
+                "workspace.unconfirmed",
+                "critical",
+                f"{len(unconfirmed)} published dataset(s) carry an unconfirmed critical mapping: {unconfirmed[:3]}",
+                value=unconfirmed[:10],
+                group="onboarding",
+            )
+        )
+    else:
+        report.add(
+            Check(
+                "workspace.unconfirmed",
+                "ok",
+                "every published dataset has its critical mappings confirmed",
+                value=published_total,
+                group="onboarding",
+            )
+        )
+
+
 def run_gates(
     settings: Settings | None = None,
     *,
@@ -432,6 +601,7 @@ def run_gates(
         report.add(Check("lakehouse.exists", "ok", f"{settings.duckdb_path.name} is present", group="data"))
     _gate_contracts_files(settings, report)
     _gate_secrets(report)
+    _gate_onboarding(settings, report)
 
     if not settings.duckdb_path.is_file():
         _gate_model_artifacts(settings, report)

@@ -293,3 +293,19 @@ def test_audit_directory_is_created_on_first_write(tmp_path: Path) -> None:
     log.allow("read_workspace", actor="analyst")
     assert log.path.is_file()
     assert log.path.name == "audit.jsonl"
+
+
+# ------------------------------------------------------------------------------------ Phase 8 security fixes
+def test_demo_session_is_scoped_to_the_demo_workspace() -> None:
+    """Phase 7's demo session was an unscoped ``owner``; it must not reach an uploaded workspace."""
+    from app.auth_ui import demo_session
+    from platform_core.security.rbac import Action, allowed_actions, may_access_workspace
+
+    session = demo_session()
+    assert session.role == "demo"
+    assert session.role != "owner"
+    assert may_access_workspace(session, "olist-demo") is True
+    assert may_access_workspace(session, "acme-retail") is False
+    assert Action.ONBOARD not in allowed_actions(session.role)
+    assert Action.EXPORT not in allowed_actions(session.role)
+    assert Action.READ_WORKSPACE in allowed_actions(session.role)

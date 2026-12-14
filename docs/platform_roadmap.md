@@ -72,6 +72,24 @@ mappings; audit entries for every mutation.
 **Exit criteria.** Two unrelated real datasets onboarded end to end, each with a quality score whose
 arithmetic is reproducible from the report, and a version history that survives a replacement.
 
+**Delivered (2026-12-14).** All exit criteria met on real data (see `reports/acceptance/phase8/`):
+`supermarket_sales.csv` and `telco_churn.csv` onboarded end to end, the quality arithmetic
+reproduced from the stored breakdown on both a clean and a messy dataset, and a replacement that
+created v2 while v1 stayed queryable.
+
+**Deviations from the plan above, and why:**
+- the package is `platform_core`, not `platform` (a top-level `platform` shadows the stdlib module);
+- the page is `app/pages/8_Data_Onboarding.py` (the next free slot; `10_` is already occupied by
+  Phase 10's plan and the numbering would have left a gap);
+- `publish.py` is a sixth module beside the four planned, so version-table creation and the gold-view
+  repoint are isolated from the catalogue and can be tested on their own;
+- the gates check **published** datasets' catalogue coherence, quality floor and unconfirmed critical
+  mappings (the plan's "schema drift" is covered by the version record's `added_columns`/`removed_columns`,
+  not a separate gate);
+- two Phase 7 security gaps were fixed here, because Phase 8 made them reachable: the demo session
+  was an unscoped `owner` (now a slug-scoped `demo` role) and `SELECT *` bypassed the PII block-list
+  (now expanded and checked).
+
 ---
 
 ## Phase 9 — Semantic layer → dynamic KPI layer + capability matrix

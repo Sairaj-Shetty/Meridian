@@ -10,17 +10,23 @@ thought of.
 Roles are deliberately few. More roles is more surface, and a portfolio-scale platform has no use for
 a fourth one.
 
-===================  ========  =========  =======  =============  ========
-action               owner     analyst    viewer   definition
-===================  ========  =========  =======  =============  ========
+===================  ========  =========  =======  ======  =============  ========
+action               owner     analyst    viewer   demo    definition
+===================  ========  =========  =======  ======  =============  ========
 read workspace       any       assigned   assigned assigned list
-run analytics        yes       yes        yes
-ask (NL→SQL)         yes       yes        yes
-export data          yes       yes        no       CSV/report download
-onboard datasets     yes       no         no       Phase 8 upload
-manage users         yes       no         no
-delete workspace     yes       no         no
-===================  ========  =========  =======  =============  ========
+run analytics        yes       yes        yes      yes
+ask (NL→SQL)         yes       yes        yes      yes
+export data          yes       yes        no       no      CSV/report download
+onboard datasets     yes       no         no       no      Phase 8 upload
+manage users         yes       no         no       no
+delete workspace     yes       no         no       no
+===================  ========  =========  =======  ======  =============  ========
+
+``demo`` is the synthetic session used when ``MERIDIAN_AUTH=off``. It is **not** an owner: it is
+scoped to the one workspace it was issued for (``olist-demo``) and has no onboarding, export or
+administration rights. Phase 7's demo session was an owner, which would have exposed the first
+company dataset uploaded into any deployment left in demo mode — the role exists so that "auth is
+off" can never mean "every tenant is readable".
 """
 
 from __future__ import annotations
@@ -49,6 +55,8 @@ ROLE_ACTIONS: Final[dict[str, frozenset[Action]]] = {
     "owner": frozenset(Action),
     "analyst": frozenset({Action.READ_WORKSPACE, Action.RUN_ANALYTICS, Action.ASK, Action.EXPORT}),
     "viewer": frozenset({Action.READ_WORKSPACE, Action.RUN_ANALYTICS, Action.ASK}),
+    # Synthetic session for MERIDIAN_AUTH=off. Read-only, scoped to its assigned workspace(s).
+    "demo": frozenset({Action.READ_WORKSPACE, Action.RUN_ANALYTICS, Action.ASK}),
 }
 
 #: Actions that require the workspace to be explicitly assigned (owners see every workspace).
@@ -72,7 +80,7 @@ def allowed_actions(role: str) -> frozenset[Action]:
 
 
 def may_access_workspace(session: Session, workspace: str) -> bool:
-    """Owners reach every workspace; everyone else only their assigned ones."""
+    """Owners reach every workspace; every other role (including ``demo``) only its assigned ones."""
     if session.role not in ROLE_ACTIONS:
         return False
     if session.role == "owner":

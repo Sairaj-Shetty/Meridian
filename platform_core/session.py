@@ -35,6 +35,29 @@ from platform_core.security.auth import Session
 from platform_core.workspace import Workspace, WorkspaceError
 
 
+def personal_columns_for(workspace: Workspace) -> dict[str, str]:
+    """The workspace's profiler-classified PII columns, as ``column -> reason`` for the guard.
+
+    Reads the semantic catalogue (metadata only). A table that was uploaded but never profiled has no
+    entry, so it contributes no blocks — and the guard's conservative default then applies: an
+    unlisted column cannot be projected until it has been classified.
+    """
+    from platform_core.semantic import Catalogue
+
+    try:
+        catalogue = Catalogue.load(workspace)
+    except Exception:  # pragma: no cover - a corrupt catalogue must not silently unblock PII
+        return {}
+    personal: dict[str, str] = {}
+    for entry in catalogue.datasets.values():
+        if entry.status == "removed":
+            continue
+        for column in entry.columns:
+            if column.pii_kind:
+                personal[column.name] = column.pii_reason or f"PII — {column.pii_kind}"
+    return personal
+
+
 @dataclass(slots=True)
 class WorkspaceSession:
     """A bound, authorised view of one workspace. Short-lived by design."""
@@ -53,6 +76,10 @@ class WorkspaceSession:
 
         Built from the live catalogue of *this* connection, so a table that does not exist here cannot
         be named — and a table that exists only in another workspace is not in this view at all.
+
+        For an uploaded workspace the profiler's PII classification is loaded from its semantic
+        catalogue and passed in, so a personal column is blocked from query results by the guard
+        (Phase 8). The classification is per workspace and never shared, like everything else here.
         """
         from platform_core.schema_view import SchemaView
 
@@ -60,7 +87,8 @@ class WorkspaceSession:
             # The demo workspace keeps its reviewed policy (blocked PII columns, person identifiers)
             # *and* its live column list, so the guard can refuse a hallucinated column by name.
             return SchemaView.olist_demo(self.connection, workspace=self.slug)
-        return SchemaView.for_workspace(self.slug, self.connection)
+        personal = personal_columns_for(self.workspace)
+        return SchemaView.for_workspace(self.slug, self.connection, personal_columns=personal)
 
 
 def open_session(

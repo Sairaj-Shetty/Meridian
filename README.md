@@ -7,7 +7,8 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 7 complete** — the platform foundation is in. Six phases of single-tenant product
+> **Status: Phase 8 complete** — the platform foundation is in, and companies can now onboard their
+> own spreadsheets. Six phases of single-tenant product
 > (ingestion, dbt ELT, 33 KPIs, ML with a leakage guard, Ask Meridian behind a parsed SQL guard, and a
 > DataOps CLI whose gates can fail) now sit on a **multi-workspace layer**: one DuckDB file per
 > company, per-workspace SQL allow-lists, local PBKDF2 authentication with RBAC and an audit log, and a
@@ -425,7 +426,7 @@ python -m src.run_pipeline guards                 # 14 attacks, exit 1 on any pa
 
 **Acceptance evidence:** `reports/acceptance/phase5/` — the guard corpus, the goldens + held-out
 scorecard, the CLI answers (including two refusals), the page renders and the test/lint run.
-**37 GenAI tests**; **321** in the suite (Phase 7).
+**38 GenAI tests**; **381** in the suite (Phase 8).
 
 ### 3F. Phase 6 results — DataOps, CI/CD and a deployment that can be checked
 
@@ -542,11 +543,65 @@ comparing the KPI store's own result with an independent recomputation, and asse
 enterprise identity solution: no OIDC/SSO, MFA, email password reset, cross-process lockout,
 distributed sessions or secret rotation. `MERIDIAN_AUTH=local` enables the gate; the default is `off`
 and grants only the public demo dataset — a documented risk, printed by `python -m platform_core
-doctor` on every run while it is off. A deployment serving company data must set it. Upload, profiling,
-generated KPIs and universal chat are Phase 8–10 and do not exist yet.
+doctor` on every run while it is off. A deployment serving company data must set it. Generated KPIs
+and universal chat are Phase 9–10 and do not exist yet (Phase 8 onboarding is described in §3H).
 
 **Acceptance evidence:** `reports/acceptance/phase7/` — the 9-probe run, the workspace listing, the
 platform health screen, and the full regression results.
+
+---
+
+### 3H. Phase 8 results — onboarding a company's own spreadsheet
+
+**Upload, look, confirm, publish — in that order, and the machine does not skip the middle two.**
+A company can now point Meridian at a CSV or Excel workbook. The file is landed immutably, profiled
+(types, missing values, invalid values, PII, a weighted quality score), profiled for meaning (column
+roles, primary-key candidates, relationships across datasets), and left as a **draft**. Publishing is
+refused until the mappings that can silently corrupt a number — every date's role and the primary key —
+have been confirmed by a person, and the confirmation records who gave it.
+
+| piece | what it does | where |
+|---|---|---|
+| **Intake** | extension + magic-byte + size limits, SHA-256 content address, immutable raw copy, refusal → quarantine, CSV **and** Excel (multi-sheet) | `platform_core/landing.py` |
+| **Profiling** | per-column type, nulls, distinct, invalid values, date format (and ambiguity flag), duplicate rows, PII classification, quality score with a stored, reproducible breakdown | `platform_core/profile.py` |
+| **Inference** | column role + primary-key candidates + cross-file relationships, each with a confidence | `platform_core/infer.py` |
+| **Semantic catalogue** | datasets, columns, roles, confirmations, source→canonical mappings, version history — every mapping carries `confirmed_by` or is marked inferred | `platform_core/semantic.py` |
+| **Publishing** | typed version tables `main_versions."<ds>__vN"` + a gold view `main_gold."<ds>"`; replacement → v2 while v1 stays queryable; idempotent on identical content | `platform_core/publish.py` |
+| **Service + page + CLI** | one service behind the Streamlit page and `upload/confirm/publish/history/catalogue/relationships` | `platform_core/onboarding.py`, `app/pages/8_Data_Onboarding.py`, `platform_core/cli.py` |
+| **Gates** | `workspace.catalogue`, `workspace.quality`, `workspace.unconfirmed` — `skipped` on a machine with no uploads, never a silent pass | `src/dataops_core.py` |
+
+**Quality is arithmetic, not a vibe.** The stored breakdown carries each component's weight and the
+counts behind it. On a deliberately messy 5-row table — a duplicate row, a missing email, a
+non-numeric quantity, an empty column — completeness 0.7333 / validity 0.9545 / uniqueness 0.8000 /
+structure 0.8333 gives `100 × (0.40·0.7333 + 0.30·0.9545 + 0.20·0.8000 + 0.10·0.8333)` = **82.3 (B)**,
+reproducible from `catalogue.json`.
+
+**Two unrelated real datasets, end to end.** `supermarket_sales.csv` (1,000 rows) and
+`telco_churn.csv` (7,043 rows) were uploaded, confirmed and published through the same service the
+page and CLI use — no synthetic data. Replacing the sales file with a 500-row file that adds a
+`Region` column created `sales__v2` (`added_columns=['Region']`), repointed the gold view, and left
+`sales__v1` at 1,000 rows without `Region`. Relationship detection finds the six real links in the
+airport-traffic / flight-paths pair (`flights.airport1 → airports.iata`, overlap 0.91) and — after a
+fix — **none** between supermarket sales and telco churn, where a low-cardinality `gender` column had
+been a 100% false match until the parent side was required to be near-unique.
+
+**PII reaches the query boundary.** A column classified as personal data at upload (an `email` in a
+hand-built `patients` table) is carried into the workspace's `SchemaView` as a blocked column, so the
+guard refuses both `SELECT email` and `SELECT *` with `code=pii` while typed aggregates still run.
+This closes a Phase 7 gap: `SELECT *` had bypassed the blocked-column check; it no longer does.
+
+**A second Phase 7 gap this phase had to close.** With `MERIDIAN_AUTH=off`, the demo session was an
+unscoped `owner` — meaning anyone reaching an auth-off deployment could read the first company dataset
+uploaded to it. It is now a `demo` role scoped to `olist-demo` (read/analytics/ask, no onboard/export).
+
+**Deliberately not yet.** Uploaded datasets are queryable through the boundary and the semantic
+catalogue, but they are not yet wired into the dashboards, Ask Meridian's prompt catalogue, or ML
+training — those are later phases. Phase 8 makes a dataset *correct and queryable*; it does not yet
+make it *fully featured*.
+
+**Acceptance evidence:** `reports/acceptance/phase8/` — the end-to-end onboarding and replacement, the
+reproduced quality arithmetic (clean and messy), the PII guard results, and the regression/isolation/gate
+output.
 
 ## 4. Run it
 
@@ -573,7 +628,7 @@ cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir
 
 # 4) the BI layer (Phase 3) + the ML page (Phase 4): five Streamlit pages over the gold star schema
 .venv/bin/streamlit run app/streamlit_app.py
-#    pages: Executive · Operations · Customer 360 · KPI catalogue · Models
+#    pages: Executive · Operations · Customer 360 · KPI catalogue · Models · Ask Meridian · Governance · Onboarding
 #    the app opens DuckDB read-only; it cannot write to the lake
 .venv/bin/python -c "from src import kpi; print(len(kpi.definitions()), 'KPIs in the store')"
 .venv/bin/python -m pytest tests/test_kpis.py -q     # 49 KPI/BI acceptance tests
@@ -582,7 +637,7 @@ cd dbt_project && dbt build --profiles-dir . && dbt docs generate --profiles-dir
 python -m src.run_pipeline ask "Which states have the worst late delivery rate?" --offline
 python -m src.run_pipeline guards                  # 14 hostile inputs; exit 1 if any executes
 python -m src.run_pipeline ask-eval --set both     # golden + held-out scorecard
-.venv/bin/python -m pytest tests/test_genai.py -q  # 36 GenAI acceptance tests
+.venv/bin/python -m pytest tests/test_genai.py -q  # 38 GenAI acceptance tests
 
 # 6) the ML layer (Phase 4): train, audit, monitor, score
 .venv/bin/python -m ml.train delivery_risk --register
@@ -609,7 +664,18 @@ MERIDIAN_AUTH=local python -m platform_core add-user analyst-a --workspace acme-
 MERIDIAN_AUTH=local .venv/bin/streamlit run app/streamlit_app.py   # now requires a login
 .venv/bin/python -m pytest tests/test_tenant_isolation.py tests/test_auth.py tests/test_platform.py -q
 
-# 10) inspect
+# 10) data onboarding (Phase 8): upload a spreadsheet, confirm what was inferred, publish a version
+python -m platform_core upload acme-retail data/_fixtures/supermarket_sales.csv --dataset sales --by you
+python -m platform_core catalogue acme-retail            # what was inferred and what is still pending
+python -m platform_core publish acme-retail sales --by you   # refused (exit 2) until a date + key are confirmed
+python -m platform_core confirm acme-retail sales Date --role date --by you
+python -m platform_core confirm acme-retail sales "Invoice ID" --key --by you
+python -m platform_core publish acme-retail sales --by you   # -> main_versions."sales__v1" + gold view
+python -m platform_core history acme-retail sales        # v1, v2 … each still queryable
+python -m platform_core relationships acme-retail        # foreign keys suggested across datasets
+.venv/bin/python -m pytest tests/test_onboarding_core.py tests/test_onboarding_publish.py tests/test_onboarding_cli.py -q
+
+# 11) inspect
 .venv/bin/python -m src.run_pipeline status      # recent runs + ingest manifest
 cat reports/reconciliation.md                    # bronze -> silver -> gold, row by row
 cat docs/data_dictionary.md                      # every gold column, its grain and consumers
@@ -652,12 +718,12 @@ meridian/
 ├── metrics/           kpi_definitions.yaml — 33 versioned KPIs (store v2)
 ├── ml/                features, train (MLflow + registry), evaluate, bias_audit, drift, predict
 ├── genai/             Phase 5 — catalog, sql_guard, providers, agent, ledger, evaluate
-├── app/               Streamlit: ui.py (shared) + 7 pages: BI, Models, Ask Meridian, Governance
-├── tests/             223 tests: contracts, idempotency, dbt, star schema, KPIs, BI, ML, GenAI, DataOps
+├── app/               Streamlit: ui.py (shared) + 8 pages: BI, Models, Ask Meridian, Governance, Onboarding
+├── tests/             381 tests: contracts, dbt, KPIs, ML, GenAI, DataOps, isolation/auth, onboarding
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql: sql_queries, feedback, model_scores, pipeline_runs + RLS
-├── platform_core/     Phase 7 — workspace isolation, schema views, auth/RBAC/audit, CLI
+├── platform_core/     Phase 7–8 — workspaces, isolation, auth/RBAC/audit, onboarding, semantic catalogue, CLI
 ├── Dockerfile         one image, two roles (app / pipeline), non-root, preflight healthcheck
 ├── docker-compose.yml app on :8501 + `--profile pipeline` batch run, warehouse bind-mounted
 └── .github/workflows/ ci.yml (ruff + pytest + gate contract), pipeline.yml (cron), retrain.yml (drift), deploy.yml (preflight)
@@ -755,9 +821,12 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 * **Isolation is verified for the paths that exist today** — the guard, `run_guarded`, Ask Meridian,
   RBAC and the file boundary, against two real datasets. Upload, export and report paths do not exist
   yet, so they are not yet covered; each arrives in Phase 8–12 with its own crossing tests.
-* **Uploaded data is not yet versioned or profiled**, because upload does not exist. Phase 8 adds
-  intake, profiling, PII classification and dataset versioning; the `SchemaView` hook for
-  classification-over-enumeration is already in place.
+* **Uploaded datasets are onboarded and queryable, but not yet surfaced.** Versioning, profiling,
+  PII classification and relationship detection exist (Phase 8), but uploaded workspaces are not yet
+  wired into the dashboards, Ask Meridian's prompt catalogue or ML training; those arrive in later
+  phases. The `SchemaView` hook for classification-over-enumeration is now used to block PII columns.
+* **Onboarding does not yet support Parquet or multi-file joins.** CSV and Excel only; a multi-sheet
+  workbook becomes one dataset per sheet, and relationships are *suggested*, not enforced as joins.
 * **No cloud deployment has been performed.** `deploy.yml` proves a deploy *would* serve (preflight,
   freshness, headless page render); Streamlit Community Cloud needs a repository connection that
   cannot be made from here, and nothing in the workflow pretends otherwise.
@@ -778,7 +847,7 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 | **5** | Ask Meridian (NL→SQL behind a parsed guard + audit ledger + 30-question eval), governance page, cloud mapping | **done** |
 | **6** | DataOps CLI (`gate`/`freshness`/`retrain`/`preflight`/`status`), scheduled pipeline + drift-triggered retrain + deploy-preflight workflows, Dockerfile/compose (app + pipeline profile), README as product spec | **done** |
 | **7** | multi-workspace platform: per-workspace DuckDB files, `SchemaView` allow-lists, local PBKDF2 auth + RBAC + audit log, session boundary, cross-tenant probe CLI | **done** |
-| 8 | data onboarding: CSV/Excel intake, profiling, quality score, PII classification, relationship inference, confirmations, dataset versioning | planned |
+| **8** | data onboarding: CSV/Excel intake, profiling, quality score, PII classification, relationship inference, confirmations, dataset versioning | **done** |
 
 ---
 

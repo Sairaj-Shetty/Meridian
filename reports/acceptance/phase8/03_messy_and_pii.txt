@@ -1,0 +1,44 @@
+=== A deliberately messy dataset: quality arithmetic + PII detection ===
+created workspace 'beta-care' at /tmp/p8final/workspaces/beta-care
+  it has an empty warehouse; add data with:
+    python -m platform_core upload beta-care <file.csv|xlsx> --by <you>
+dataset   : patients
+  source  : messy.csv (sha256 bf74c61f45ce…)
+  rows    : 5  columns: 6
+  quality : 82.3 (B)
+  ! 1 duplicate row(s) found.
+  ! `email` is personal data (email) and will be blocked from results.
+  ! `qty` has 1 value(s) that do not parse as integer.
+  ! `empty` is 100% empty.
+  confirm before publishing:
+    - signup_date (role): `signup_date` was inferred as a date — confirm or correct it.
+
+stored score = 82.3 (grade B)
+formula: score = 100 × (0.40·completeness + 0.30·validity + 0.20·uniqueness + 0.10·structure)
+  completeness  weight=0.40 score=0.7333 -> 0.2933   8 missing of 30 cells
+  validity      weight=0.30 score=0.9545 -> 0.2863   1 unparseable of 22 non-empty cells
+  uniqueness    weight=0.20 score=0.8000 -> 0.1600   1 duplicate rows of 5
+  structure     weight=0.10 score=0.8333 -> 0.0833   1 of 6 columns are completely empty
+recomputed = 100 * 0.8230 = 82.30
+
+PII classification:
+  email: email — PII — values are e-mail addresses
+
+Column roles inferred:
+  id           type=integer  role=id        confidence=0.7
+  email        type=string   role=category  confidence=0.6
+  amount       type=decimal  role=amount    confidence=0.9
+  qty          type=integer  role=quantity  confidence=0.85
+  signup_date  type=date     role=date      confidence=0.95
+  empty        type=string   role=text      confidence=0.5
+
+--- confirm the inferred mappings, publish, then probe the guard ---
+confirmed patients.signup_date: role=date canonical=event_date by owner
+primary key for 'patients' confirmed as 'id' by owner
+published: patients v1 (5 rows) -> main_gold."patients"
+Guard results on the published beta-care workspace (via open_session, the real boundary):
+blocked columns seen by the guard: {'email': 'PII — values are e-mail addresses'}
+REFUSED  SELECT email FROM patients -> code=pii: `email` is blocked: PII — values are e-mail addresses.
+REFUSED  SELECT * FROM patients -> code=pii: `SELECT *` on `patients` would return blocked column `email` (PII — values are e-mail addresses). Na
+ALLOWED  SELECT signup_date, sum(amount) AS total FROM patients GROUP BY 1
+ALLOWED  SELECT count(*) AS n FROM patients
