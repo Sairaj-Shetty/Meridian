@@ -188,7 +188,9 @@ def load_into_workspace(workspace, csv_path: Path, table: str) -> int:
     try:
         connection.execute("CREATE SCHEMA IF NOT EXISTS main_gold")
         connection.execute(
-            f"CREATE OR REPLACE TABLE main_gold.{table} AS SELECT * FROM read_csv_auto('{csv_path}')"
+            # as_posix(): backslashes in a Windows path are escape characters inside a SQL string
+            # literal; forward slashes resolve on both platforms.
+            f"CREATE OR REPLACE TABLE main_gold.{table} AS SELECT * FROM read_csv_auto('{csv_path.as_posix()}')"
         )
         return int(connection.execute(f"SELECT count(*) FROM main_gold.{table}").fetchone()[0])
     finally:
@@ -237,7 +239,10 @@ def describe(workspace) -> dict:
 
 def dump(payload: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    # newline="\n": the evidence file is committed; Windows' default text translation would write
+    # CRLF and leave the working tree dirty after every local test run.
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(json.dumps(payload, indent=2))
 
 
 __all__ = [

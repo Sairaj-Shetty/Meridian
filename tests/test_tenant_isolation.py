@@ -80,19 +80,40 @@ def test_hostile_slugs_are_refused(hostile: str) -> None:
 def test_registry_containment_holds_for_every_resolved_path(tmp_path) -> None:
     registry = WorkspaceRegistry(tmp_path / "workspaces")
     registry.create("alpha-retail")
+    root = (tmp_path / "workspaces").resolve()
     for slug in registry.list_slugs():
         resolved = registry.path_for(slug).resolve()
-        assert str(resolved).startswith(str((tmp_path / "workspaces").resolve()))
+        # is_relative_to compares path components (and is case-insensitive on Windows), unlike a
+        # string prefix which a sibling like "workspaces-old" could satisfy.
+        assert resolved.is_relative_to(root)
 
 
 def test_symlink_escape_is_refused(tmp_path) -> None:
-    """A symlinked workspace directory must not resolve outside the managed root."""
+    """A symlinked workspace directory must not resolve outside the managed root.
+
+    Creating a symlink needs a privilege on Windows (``SeCreateSymbolicLinkPrivilege``, Developer
+    Mode or an elevated shell); without it the OS raises ``WinError 1314``. That is the *only*
+    condition under which this test skips — the containment assertion itself runs wherever a symlink
+    can be created, on Windows and POSIX alike. Any other failure is a real error and is raised.
+    """
+    from platform_core.security.filepriv import symlink_unavailable
+
     root = tmp_path / "workspaces"
     root.mkdir()
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    (outside / "workspace.json").write_text(json.dumps({"slug": "evil", "display_name": "evil"}))
-    (root / "evil").symlink_to(outside, target_is_directory=True)
+    (outside / "workspace.json").write_text(
+        json.dumps({"slug": "evil", "display_name": "evil"}), encoding="utf-8"
+    )
+    try:
+        (root / "evil").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if symlink_unavailable(exc):
+            pytest.skip(
+                f"cannot create a symlink on this system ({type(exc).__name__}: {exc}); "
+                "the containment rule itself is still asserted by the path tests"
+            )
+        raise
     registry = WorkspaceRegistry(root)
     # path_for resolves the symlink, so containment fails and the workspace is not resolvable.
     with pytest.raises(WorkspaceError):
@@ -134,7 +155,7 @@ def test_attach_of_another_workspace_is_blocked_by_the_connection(two_companies)
     connection = alpha.connect()
     try:
         with pytest.raises(duckdb.Error) as excinfo:
-            connection.execute(f"ATTACH '{beta.warehouse_path}' AS other")
+            connection.execute(f"ATTACH '{beta.warehouse_path.as_posix()}' AS other")
         assert "external access" in str(excinfo.value).lower() or "permission" in str(excinfo.value).lower()
     finally:
         connection.close()
@@ -144,8 +165,10 @@ def test_file_scanning_outside_the_workspace_is_blocked(two_companies) -> None:
     registry, alpha, beta = two_companies
     connection = alpha.connect()
     try:
+        # as_posix(): a Windows path contains backslashes, which are escape characters inside a
+        # DuckDB string literal. Forward slashes are accepted on both platforms.
         with pytest.raises(duckdb.Error):
-            connection.execute(f"SELECT * FROM read_csv_auto('{beta.warehouse_path}')")
+            connection.execute(f"SELECT * FROM read_csv_auto('{beta.warehouse_path.as_posix()}')")
     finally:
         connection.close()
 
@@ -155,7 +178,11 @@ def test_guard_refuses_the_other_workspace_table(two_companies) -> None:
     from genai import sql_guard
 
     registry, alpha, beta = two_companies
-    view = SchemaView.for_workspace("alpha-retail", alpha.connect())
+    connection = alpha.connect()
+    try:
+        view = SchemaView.for_workspace("alpha-retail", connection)
+    finally:
+        connection.close()
     with pytest.raises(sql_guard.GuardError) as excinfo:
         sql_guard.validate("SELECT * FROM customers_churn", view)
     assert excinfo.value.code == "unknown_relation"

@@ -9,7 +9,6 @@ nothing secret may appear on disk. The iteration count is lowered in tests (600,
 from __future__ import annotations
 
 import json
-import stat
 from pathlib import Path
 
 import pytest
@@ -79,37 +78,49 @@ def test_rehash_detection_follows_the_cost_setting() -> None:
 def test_login_transparently_upgrades_a_weak_hash(provider: LocalAuth) -> None:
     provider.add_user("legacy", "a-good-password", role="viewer")
     # Rewrite the stored hash at a lower cost, as an old deployment would have left it.
-    payload = json.loads(provider.users_path.read_text())
+    payload = json.loads(provider.users_path.read_text(encoding="utf-8"))
     payload["legacy"]["password_hash"] = hash_password("a-good-password", iterations=100)
-    provider.users_path.write_text(json.dumps(payload))
+    provider.users_path.write_text(json.dumps(payload), encoding="utf-8")
 
     provider.authenticate("legacy", "a-good-password")
-    upgraded = json.loads(provider.users_path.read_text())["legacy"]["password_hash"]
+    upgraded = json.loads(provider.users_path.read_text(encoding="utf-8"))["legacy"]["password_hash"]
     assert upgraded.split("$")[1] == "1000", "successful login must re-hash at the current cost"
 
 
 # ------------------------------------------------------------------------------------ storage
 def test_user_file_is_not_world_readable_and_holds_no_plaintext(provider: LocalAuth) -> None:
+    """Owner-only on both platforms: 0600 on POSIX, a protected owner-only DACL on Windows."""
+    from platform_core.security.filepriv import describe_permissions, is_owner_only
+
     provider.add_user("analyst", "a-good-password")
-    mode = stat.S_IMODE(provider.users_path.stat().st_mode)
-    assert mode == 0o600, f"expected 0600, got {oct(mode)}"
-    raw = provider.users_path.read_text()
+    assert is_owner_only(provider.users_path), (
+        f"user file is not owner-only: {describe_permissions(provider.users_path)}"
+    )
+    raw = provider.users_path.read_text(encoding="utf-8")
     assert "a-good-password" not in raw
     assert "pbkdf2_sha256$" in raw
+
+
+def test_session_file_is_also_owner_only(provider: LocalAuth) -> None:
+    from platform_core.security.filepriv import is_owner_only
+
+    provider.add_user("analyst", "a-good-password")
+    provider.authenticate("analyst", "a-good-password")
+    assert is_owner_only(provider.sessions_path)
 
 
 def test_session_file_stores_only_a_digest(provider: LocalAuth) -> None:
     provider.add_user("analyst", "a-good-password")
     session = provider.authenticate("analyst", "a-good-password")
     token = session_token(session)
-    assert token and token not in provider.sessions_path.read_text()
-    assert session.token_digest in provider.sessions_path.read_text()
+    assert token and token not in provider.sessions_path.read_text(encoding="utf-8")
+    assert session.token_digest in provider.sessions_path.read_text(encoding="utf-8")
 
 
 def test_a_stolen_session_file_does_not_yield_a_usable_token(provider: LocalAuth) -> None:
     provider.add_user("analyst", "a-good-password")
     provider.authenticate("analyst", "a-good-password")
-    digest = next(iter(json.loads(provider.sessions_path.read_text())))
+    digest = next(iter(json.loads(provider.sessions_path.read_text(encoding="utf-8"))))
     with pytest.raises(AuthError):
         provider.resolve_session(digest)  # the digest is not the token
 
@@ -168,9 +179,9 @@ def test_unknown_and_wrong_password_look_identical(provider: LocalAuth) -> None:
 
 def test_disabled_account_cannot_authenticate(provider: LocalAuth) -> None:
     provider.add_user("analyst", "a-good-password")
-    payload = json.loads(provider.users_path.read_text())
+    payload = json.loads(provider.users_path.read_text(encoding="utf-8"))
     payload["analyst"]["disabled"] = True
-    provider.users_path.write_text(json.dumps(payload))
+    provider.users_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(AuthError, match="disabled"):
         provider.authenticate("analyst", "a-good-password")
 
@@ -251,24 +262,27 @@ def test_audit_log_is_append_only(tmp_path: Path) -> None:
     log = AuditLog(tmp_path / "audit")
     for index in range(3):
         log.allow("read_workspace", actor=f"user{index}")
-    before = log.path.read_text()
+    before = log.path.read_text(encoding="utf-8")
     log.allow("read_workspace", actor="late")
-    after = log.path.read_text()
+    after = log.path.read_text(encoding="utf-8")
     assert after.startswith(before), "existing records must never be rewritten"
     assert len(log.events()) == 4
 
 
 def test_audit_log_file_is_private(tmp_path: Path) -> None:
+    """Owner-only on both platforms (see ``test_user_file_is_not_world_readable_and_holds_no_plaintext``)."""
+    from platform_core.security.filepriv import describe_permissions, is_owner_only
+
     log = AuditLog(tmp_path / "audit")
     log.allow("read_workspace", actor="analyst")
-    assert stat.S_IMODE(log.path.stat().st_mode) == 0o600
+    assert is_owner_only(log.path), f"audit log is not owner-only: {describe_permissions(log.path)}"
 
 
 def test_sql_is_recorded_as_a_fingerprint_only(tmp_path: Path) -> None:
     log = AuditLog(tmp_path / "audit")
     sql = "SELECT Branch, sum(Total) FROM sales GROUP BY 1"
     log.allow("sql.validate", actor="analyst", object_id=redact_sql(sql))
-    raw = log.path.read_text()
+    raw = log.path.read_text(encoding="utf-8")
     assert sql not in raw
     assert redact_sql(sql) in raw
     assert redact_sql(sql) == redact_sql("  " + sql + "  "), "fingerprint ignores surrounding whitespace"

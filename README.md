@@ -7,15 +7,16 @@ a GenAI analyst → governance/lineage → DataOps with CI/CD.
 The dataset is the **Brazilian E-Commerce Public Dataset by Olist** (Kaggle `olistbr/brazilian-ecommerce`):
 9 relational CSVs, ~100 k orders (2016-09 → 2018-10), 1.55 M source rows, real messiness included.
 
-> **Status: Phase 8 complete** — the platform foundation is in, and companies can now onboard their
-> own spreadsheets. Six phases of single-tenant product
+> **Status: Phase 8 complete, cross-platform hardened** — the platform foundation is in, companies can
+> onboard their own spreadsheets, and the credential/audit storage is owner-only on Windows as well as
+> POSIX. Six phases of single-tenant product
 > (ingestion, dbt ELT, 33 KPIs, ML with a leakage guard, Ask Meridian behind a parsed SQL guard, and a
 > DataOps CLI whose gates can fail) now sit on a **multi-workspace layer**: one DuckDB file per
 > company, per-workspace SQL allow-lists, local PBKDF2 authentication with RBAC and an audit log, and a
 > 9-probe cross-tenant test that exits non-zero on any leak. Olist is the first client of that layer —
-> `olist-demo` — with its pipeline, numbers and tests unchanged. 140 dbt nodes, **321 tests** (the
-> original 225 untouched, plus 96 new platform tests), ruff clean. The roadmap at the bottom tracks
-> what exists and what does not.
+> `olist-demo` — with its pipeline, numbers and tests unchanged. 140 dbt nodes, **405 tests passed
+> (2 Windows-only skips on Linux)**, ruff clean; a `windows-compat` CI job runs the Windows paths on
+> `windows-latest`. The roadmap at the bottom tracks what exists and what does not.
 
 ---
 
@@ -426,7 +427,7 @@ python -m src.run_pipeline guards                 # 14 attacks, exit 1 on any pa
 
 **Acceptance evidence:** `reports/acceptance/phase5/` — the guard corpus, the goldens + held-out
 scorecard, the CLI answers (including two refusals), the page renders and the test/lint run.
-**38 GenAI tests**; **381** in the suite (Phase 8).
+**38 GenAI tests**; **405** in the suite (Phase 8 + cross-platform hardening).
 
 ### 3F. Phase 6 results — DataOps, CI/CD and a deployment that can be checked
 
@@ -603,6 +604,30 @@ make it *fully featured*.
 reproduced quality arithmetic (clean and messy), the PII guard results, and the regression/isolation/gate
 output.
 
+### 3I. Cross-platform hardening — Windows
+
+Three Phase 7 tests failed on a stock Windows 11 machine (Python 3.11, PowerShell): one because creating
+a symlink needs a privilege Windows does not grant by default (`WinError 1314`), and two because they
+asserted POSIX `0600` — which matters, because on Windows `chmod` does **not** restrict access, so the
+user store and audit log were not actually private there.
+
+The fix is not to relax the assertions:
+
+| surface | POSIX | Windows |
+|---|---|---|
+| user/session store, audit log, first-login notice | `0600` | protected DACL: owner + `SYSTEM` + `Administrators` only (`D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)`) via `advapi32`/`ctypes`, no new dependency |
+| verification | `stat` mode bits == `0600` | read the effective DACL back: present, protected from inheritance, no unexpected ACE, only owner/system/admins |
+| symlink-escape test | always runs | skips **only** on `WinError 1314` / `ENOTSUP` / `EPERM`; any other error is raised |
+
+`platform_core/security/filepriv.py` is the single implementation; the tests assert `is_owner_only(...)`,
+which measures the real permission on whichever OS they run. The Windows DACL **policy** is a pure
+function tested on Linux too; the actual Win32 calls and the ACL check run in a `windows-compat` CI job
+on `windows-latest` (`python scripts/check_windows_acl.py`). Other Windows hazards fixed in the same
+pass: paths in DuckDB statements use `as_posix()`, registry delete containment uses `is_relative_to`
+(component-based, case-insensitive on Windows) rather than a string prefix, display names strip both
+separators, CLI stdio is made lossy on a legacy code page instead of raising `UnicodeEncodeError`, and
+committed evidence files are written with LF newlines. See ADR **0043** and `tests/test_windows_compat.py`.
+
 ## 4. Run it
 
 ```bash
@@ -719,11 +744,12 @@ meridian/
 ├── ml/                features, train (MLflow + registry), evaluate, bias_audit, drift, predict
 ├── genai/             Phase 5 — catalog, sql_guard, providers, agent, ledger, evaluate
 ├── app/               Streamlit: ui.py (shared) + 8 pages: BI, Models, Ask Meridian, Governance, Onboarding
-├── tests/             381 tests: contracts, dbt, KPIs, ML, GenAI, DataOps, isolation/auth, onboarding
+├── tests/             405 tests: contracts, dbt, KPIs, ML, GenAI, DataOps, isolation/auth, onboarding, Windows compat
 ├── docs/              generated data_dictionary.md + lineage.md (from dbt manifest)
 ├── reports/           generated reports + acceptance logs (reports/acceptance/)
 ├── supabase/          Phase 5 — schema.sql: sql_queries, feedback, model_scores, pipeline_runs + RLS
 ├── platform_core/     Phase 7–8 — workspaces, isolation, auth/RBAC/audit, onboarding, semantic catalogue, CLI
+├── scripts/           standalone checks (check_windows_acl.py — run by the Windows CI job)
 ├── Dockerfile         one image, two roles (app / pipeline), non-root, preflight healthcheck
 ├── docker-compose.yml app on :8501 + `--profile pipeline` batch run, warehouse bind-mounted
 └── .github/workflows/ ci.yml (ruff + pytest + gate contract), pipeline.yml (cron), retrain.yml (drift), deploy.yml (preflight)
@@ -833,6 +859,10 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 * **Freshness is measured against a static snapshot, not wall-clock data.** The 30-day SLA guards the
   *rebuild*, not a live feed: the source ends 2018-08-31 by definition, so "old data" and "stale
   build" are different questions and the gate answers the second one.
+* **Windows support is verified by CI, not in this sandbox.** The owner-only Windows ACLs
+  (`platform_core/security/filepriv.py`) and the affected Phase 7/8 suites run on `windows-latest` in
+  the `windows-compat` job; the DACL policy itself is unit-tested on Linux. Behaviour on FAT32 volumes
+  or a domain-joined machine (different ACL inheritance) was not measured.
 
 ---
 

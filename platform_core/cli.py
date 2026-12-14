@@ -29,6 +29,7 @@ from pathlib import Path
 
 import duckdb
 
+from platform_core.console import configure_stdio
 from platform_core.landing import LandingError
 from platform_core.onboarding import OnboardingError
 from platform_core.registry import DEFAULT_WORKSPACE, WorkspaceRegistry, default_registry
@@ -198,10 +199,11 @@ def cmd_isolation(_args: argparse.Namespace) -> int:
         try:
             results.append(_probe("beta's table on alpha's connection",
                                   lambda: connection.execute("SELECT * FROM main_gold.churn").fetchall()))
+            beta_path = Path(beta.warehouse_path).as_posix()
             results.append(_probe("ATTACH beta's file",
-                                  lambda: connection.execute(f"ATTACH '{beta.warehouse_path}' AS b")))
+                                  lambda: connection.execute(f"ATTACH '{beta_path}' AS b")))
             results.append(_probe("file scan of beta's warehouse",
-                                  lambda: connection.execute(f"SELECT * FROM read_parquet('{beta.warehouse_path}')")))
+                                  lambda: connection.execute(f"SELECT * FROM read_parquet('{beta_path}')")))
             view = SchemaView.for_workspace("alpha-retail", connection)
             from genai import sql_guard
 
@@ -454,6 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    configure_stdio()
     args = build_parser().parse_args(argv)
     handlers = {
         "workspaces": cmd_workspaces,

@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ingest.load_raw import IngestionError, IngestionSummary, ensure_raw_files, ingest_all
+from platform_core.console import configure_stdio
 from src import db, docs, eda, quality, reconcile
 from src.config import ConfigError, Settings, get_settings
 from src.contracts import DATASETS
@@ -539,6 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    configure_stdio()
     """CLI entry point."""
     parser = build_parser()
     args = parser.parse_args(argv)

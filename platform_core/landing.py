@@ -157,8 +157,14 @@ class Landing:
 
 # ------------------------------------------------------------------------------------ validation
 def safe_display_name(filename: str) -> str:
-    """A harmless name for logs and metadata. Never used as a filesystem path."""
-    base = Path(filename or "upload").name  # strips any directory component
+    """A harmless name for logs and metadata. Never used as a filesystem path.
+
+    Both separators are treated as directory boundaries, whatever platform this runs on: a
+    Windows-style path received on Linux (``..\\evil.csv``) must be reduced to its basename there
+    too, so the same upload is displayed and stored identically on Windows and POSIX.
+    """
+    normalised = (filename or "upload").replace("\\", "/")
+    base = Path(normalised).name  # strips any directory component, either separator
     cleaned = _SAFE_NAME.sub("_", base).strip(" .") or "upload"
     return cleaned[:120]
 

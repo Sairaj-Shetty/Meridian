@@ -896,3 +896,36 @@ through `SELECT *`.
 **Deliberately not done yet.** Uploaded workspaces are not yet wired into the dashboards, Ask
 Meridian's prompt catalogue or ML training; those arrive in later phases. Phase 8 makes a dataset
 *correct and queryable through the boundary*, not yet *fully featured*.
+
+---
+
+## 0043 — Credential and audit files are protected by the platform's own mechanism, not `chmod`
+
+**Status:** Accepted — implemented in `platform_core/security/filepriv.py`, wired into `auth.py`, `audit.py`, `app/auth_ui.py`
+
+**Context.** Phase 7 created the user store, session store and audit log with POSIX `0600` and asserted
+`stat.S_IMODE(...) == 0o600` in two tests. On Windows `chmod` only toggles the read-only attribute and
+does not restrict access at all, so those tests failed on a stock Windows 11 machine and — more
+importantly — the files they claimed were private were *not* private there. A separate test created a
+symlink and failed with `WinError 1314` because creating one needs `SeCreateSymbolicLinkPrivilege`.
+
+**Decision.** A single module, `platform_core.security.filepriv`, enforces "owner-only" per platform:
+`0600` on POSIX, and on Windows an explicit **protected** DACL (`D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)`)
+granting full control only to *Owner Rights*, `SYSTEM` and *Built-in Administrators*, set through
+`advapi32` via `ctypes` (no new dependency). The restriction is applied **before** any secret is written
+and re-applied after the atomic rename, and a verifier (`is_owner_only`) reads the *effective*
+permission back — mode bits on POSIX, the ACE list and inheritance flag on Windows. The tests assert
+that verifier rather than one OS's representation. The symlink-escape test skips **only** on the
+specific "symlink creation unavailable" errors (`WinError 1314`, `EPERM`/`ENOTSUP`/`NotImplementedError`)
+and raises on anything else.
+
+**Consequences.** The Windows DACL policy is a pure function, unit-tested on every OS; the real Win32
+calls run in a `windows-compat` CI job on `windows-latest`. The same pass fixed other Windows hazards:
+paths interpolated into DuckDB statements use `as_posix()`; the registry's delete containment uses
+`is_relative_to` (component-based, case-insensitive on Windows) instead of a string prefix; display
+names strip both path separators; CLI stdio is reconfigured to be lossy on a legacy code page rather
+than raising `UnicodeEncodeError`; committed evidence files are written with LF newlines.
+
+**Not claimed.** Windows was verified by CI on `windows-latest` and by the pure-unit tests here; this
+sandbox runs Linux, so the Win32 branch is exercised by the Windows runner rather than locally. ACLs on
+a domain-joined or FAT32 volume inherit different behaviour and are outside what this pass measured.

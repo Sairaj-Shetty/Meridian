@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:
 
 from platform_core.registry import DEFAULT_WORKSPACE  # noqa: E402
 from platform_core.security.auth import AuthError, LocalAuth, Session, User, session_token  # noqa: E402
+from platform_core.security.filepriv import restrict_to_owner  # noqa: E402
 
 SESSION_KEY = "meridian_session_token"
 WORKSPACE_KEY = "meridian_workspace"
@@ -164,6 +165,10 @@ def ensure_demo_user() -> User | None:
     user = provider.add_user("owner", password, role="owner")
     notice = auth_state_dir() / "FIRST_LOGIN.txt"
     notice.parent.mkdir(parents=True, exist_ok=True)
+    # Create the notice already owner-only so the password is never world-readable, not even briefly.
+    # `mode` is honoured on POSIX and ignored on Windows, hence the explicit ACL restriction below.
+    notice.touch(mode=0o600, exist_ok=True)
+    restrict_to_owner(notice)
     notice.write_text(
         "Meridian initial administrator\n"
         "==============================\n"
@@ -171,7 +176,7 @@ def ensure_demo_user() -> User | None:
         "Sign in, then rotate this password. Delete this file afterwards.\n",
         encoding="utf-8",
     )
-    notice.chmod(0o600)
+    restrict_to_owner(notice)
     print(f"[meridian] created initial user 'owner'; credentials in {notice}", file=sys.stderr)
     return user
 

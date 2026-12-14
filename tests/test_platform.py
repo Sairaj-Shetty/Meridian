@@ -25,7 +25,7 @@ def test_workspace_creates_its_own_tree(tmp_path: Path) -> None:
     assert workspace.warehouse_path.is_file()
     assert workspace.raw_dir.is_dir() and workspace.reports_dir.is_dir()
     assert workspace.manifest_path.is_file()
-    payload = json.loads(workspace.manifest_path.read_text())
+    payload = json.loads(workspace.manifest_path.read_text(encoding="utf-8"))
     assert payload["slug"] == "alpha-retail" and payload["kind"] == "uploaded"
     assert "warehouse" in payload
 
@@ -43,7 +43,7 @@ def test_manifest_contains_no_row_data(tmp_path: Path) -> None:
         connection.execute("CREATE SCHEMA main_gold; CREATE TABLE main_gold.sales AS SELECT 1 AS total")
     finally:
         connection.close()
-    raw = workspace.manifest_path.read_text()
+    raw = workspace.manifest_path.read_text(encoding="utf-8")
     assert "total" not in raw and "sales" not in raw
 
 

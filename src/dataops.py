@@ -34,6 +34,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from platform_core.console import configure_stdio
 from src import dataops_core as ops
 from src.config import ConfigError, get_settings
 
@@ -170,6 +171,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    configure_stdio()
     args = _build_parser().parse_args(argv)
     handlers = {
         "gate": cmd_gate,
