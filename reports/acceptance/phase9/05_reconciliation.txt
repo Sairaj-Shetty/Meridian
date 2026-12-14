@@ -1,0 +1,23 @@
+=== Phase 9 · reconciliation: generated KPIs vs independent SQL ===
+date: 2026-12-14T15:51:26Z
+
+generated KPI                               value        independent  match  kind
+sales_rows                            1000.000000        1000.000000  YES    records in window
+sales_total_total                   322966.749000      322966.749000  YES    sum(Total)
+sales_margin                             0.047619           0.047619  YES    (revenue-cost)/revenue
+churn_rows                            7043.000000        7043.000000  YES    records
+churn_totalcharges_total          16056168.700000    16056168.700000  YES    sum(TotalCharges)
+churn_monthlycharges_average            64.761692          64.761692  YES    avg(MonthlyCharges)
+
+All generated KPIs verified (executed with rows and a row-count check):
+  41/41 ok
+
+independent monthly record counts (matches sales_monthly):
+  2019-01: 352
+  2019-02: 303
+  2019-03: 345
+sales_monthly result:
+  label  records      total
+2019-01      352 116291.868
+2019-02      303  97219.374
+2019-03      345 109455.507

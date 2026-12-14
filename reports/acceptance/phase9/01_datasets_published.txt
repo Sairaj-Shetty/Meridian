@@ -1,0 +1,27 @@
+=== Phase 9 acceptance — semantic layer → dynamic KPI layer + capability matrix ===
+date: 2026-12-14T15:50:04Z
+workspace root: /tmp/p9ev/ws (fresh; built from real fixture datasets)
+
+--- 1. create workspace + upload/confirm/publish supermarket_sales.csv and telco_churn.csv ---
+created workspace 'acme-retail' at /tmp/p9ev/ws/acme-retail
+  it has an empty warehouse; add data with:
+    python -m platform_core upload acme-retail <file.csv|xlsx> --by <you>
+dataset   : sales
+  source  : supermarket_sales.csv (sha256 4e397231dadf…)
+  rows    : 1,000  columns: 17
+  quality : 100.0 (A)
+  confirm before publishing:
+    - Date (role): `Date` was inferred as a date — confirm or correct it.
+    - Invoice ID (primary_key): `Invoice ID` is suggested as the primary key — confirm or choose another.
+dataset   : churn
+  source  : telco_churn.csv (sha256 88be4b93fbe0…)
+  rows    : 7,043  columns: 21
+  quality : 100.0 (A)
+  confirm before publishing:
+    - customerID (primary_key): `customerID` is suggested as the primary key — confirm or choose another.
+(confirming critical mappings: role=date for sales.Date; primary keys)
+confirmed sales.Date: role=date canonical=event_date by owner
+primary key for 'sales' confirmed as 'Invoice ID' by owner
+primary key for 'churn' confirmed as 'customerID' by owner
+published: sales v1 (1,000 rows) -> main_gold."sales"
+published: churn v1 (7,043 rows) -> main_gold."churn"

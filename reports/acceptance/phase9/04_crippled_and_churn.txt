@@ -1,0 +1,69 @@
+=== Phase 9 · crippled dataset (date column stripped from supermarket_sales.csv) and churn-only matrix ===
+date: 2026-12-14T15:51:05Z
+
+--- workspace 'crippled-co': supermarket_sales.csv with the Date column removed ---
+dataset   : sales
+  source  : supermarket_no_date.csv (sha256 507c8a40d53f…)
+  rows    : 1,000  columns: 16
+  quality : 100.0 (A)
+  confirm before publishing:
+    - Invoice ID (primary_key): `Invoice ID` is suggested as the primary key — confirm or choose another.
+primary key for 'sales' confirmed as 'Invoice ID' by owner
+published: sales v1 (1,000 rows) -> main_gold."sales"
+workspace  : crippled-co
+datasets   : sales
+generated  : 20 KPI(s)  fingerprint=b80ca65535ece610
+verified   : 20/20 executed with rows and a count check
+
+generated KPI ids: sales_rows, sales_total_total, sales_total_average, sales_total_quantiles, sales_total_missing, sales_total_negative, sales_gross_income_total, sales_gross_income_average, sales_gross_income_quantiles, sales_gross_income_missing, sales_gross_income_negative, sales_unit_price_total, sales_unit_price_average, sales_unit_price_quantiles, sales_unit_price_missing, sales_unit_price_negative, sales_by_category, sales_by_region, sales_payment_mix, sales_margin
+time-series KPIs (*_monthly / *_growth): NONE
+total KPIs: 20
+
+--- capability matrix for crippled-co ---
+workspace : crippled-co   datasets: sales
+
+capability                 status       evidence / reason
+Row counts                 available    published dataset
+Measure totals             available    measure: sales.Unit price, sales.Quantity…
+Per-record averages        available    measure: sales.Unit price, sales.Quantity…
+Time series                unavailable  time series unavailable: no date column
+Period-over-period growth  unavailable  period-over-period growth unavailable: no date column
+Category performance       available    category: sales.Customer type, sales.Gender…; measure: sales.Unit price, sales.Quantity…
+Regional analysis          available    region: sales.Branch, sales.City; measure: sales.Unit price, sales.Quantity…
+Payment-method mix         available    payment_method: sales.Payment
+Repeat-purchase rate       unavailable  repeat-purchase rate unavailable: no customer identifier column
+Margin                     available    revenue: sales.Total, sales.Gross income…; cost: sales.Cost of goods sold
+Anomaly counts             available    measure: sales.Unit price, sales.Quantity…
+Value distribution         available    measure: sales.Unit price, sales.Quantity…
+Forecasting                unavailable  forecasting unavailable: no date column
+Churn prediction           unavailable  churn prediction unavailable: no customer identifier column; no boolean flag or status column
+Late-delivery prediction   unavailable  late-delivery prediction unavailable: no promised-delivery date column; no actual-delivery date column
+
+VERDICT: 9/15 capabilities available
+
+--- workspace 'churn-only': telco_churn.csv (no date, no cost) ---
+  source  : telco_churn.csv (sha256 88be4b93fbe0…)
+  rows    : 7,043  columns: 21
+  quality : 100.0 (A)
+  confirm before publishing:
+    - customerID (primary_key): `customerID` is suggested as the primary key — confirm or choose another.
+primary key for 'churn' confirmed as 'customerID' by owner
+published: churn v1 (7,043 rows) -> main_gold."churn"
+workspace  : churn-only
+datasets   : churn
+generated  : 19 KPI(s)  fingerprint=432305466a850725
+verified   : 19/19 executed with rows and a count check
+generated KPI count: 19
+time-series KPIs: NONE
+margin KPI: NONE
+ids: churn_rows, churn_totalcharges_total, churn_totalcharges_average, churn_totalcharges_quantiles, churn_totalcharges_missing, churn_totalcharges_negative, churn_monthlycharges_total, churn_monthlycharges_average, churn_monthlycharges_quantiles, churn_monthlycharges_missing, churn_monthlycharges_negative, churn_tenure_total, churn_tenure_average, churn_tenure_quantiles, churn_tenure_missing, churn_tenure_negative, churn_by_category, churn_payment_mix, churn_repeat_rate
+
+--- capability matrix for churn-only (unavailable lines) ---
+workspace : churn-only   datasets: churn
+Time series                unavailable  time series unavailable: no date column
+Period-over-period growth  unavailable  period-over-period growth unavailable: no date column
+Regional analysis          unavailable  regional analysis unavailable: no region or geography column
+Margin                     unavailable  margin unavailable: no cost or unit-cost column
+Forecasting                unavailable  forecasting unavailable: no date column
+Late-delivery prediction   unavailable  late-delivery prediction unavailable: no promised-delivery date column; no actual-delivery date column
+VERDICT: 9/15 capabilities available

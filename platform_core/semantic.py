@@ -44,6 +44,10 @@ CANONICAL_CONCEPTS: Final[frozenset[str]] = frozenset(
         "amount",
         "quantity",
         "unit_price",
+        "cost",
+        "unit_cost",
+        "margin",
+        "payment_method",
         "identifier",
         "customer_id",
         "order_id",
@@ -105,6 +109,13 @@ def suggest_canonical(column: str, role: str, pii_kind: str = "") -> str:
     if role == "date":
         return "event_date"
     if role == "amount":
+        # Cost and margin are amounts with a distinct meaning, and Phase 9's capability matrix has
+        # to tell them apart: "margin unavailable: no cost column" is only a true statement if a
+        # cost column would be recognised as cost. Name hints, most specific first.
+        if any(t in tokens for t in ("cost", "cogs")):
+            return "unit_cost" if any(t in tokens for t in ("unit", "per", "average", "avg")) else "cost"
+        if any(t in tokens for t in ("margin", "profit")):
+            return "margin"
         if any(t in tokens for t in ("price", "unit")):
             return "unit_price"
         return "amount"
@@ -121,6 +132,8 @@ def suggest_canonical(column: str, role: str, pii_kind: str = "") -> str:
     if role == "geo":
         return "region"
     if role == "category":
+        if any(t in tokens for t in ("payment", "pay", "method")):
+            return "payment_method"
         return "category"
     if role == "status":
         return "status"
@@ -318,6 +331,13 @@ class Catalogue:
     workspace: str
     datasource: str = ""  # provenance of the workspace's data, free text
     datasets: dict[str, DatasetEntry] = field(default_factory=dict)
+    #: The workspace's generated KPI store (Phase 9). A ``src.kpi`` store document — the same schema as
+    #: ``metrics/kpi_definitions.yaml`` — regenerated from the catalogue's confirmed mappings, never
+    #: hand-edited. Empty until :mod:`platform_core.kpi_gen` has run for the workspace.
+    kpi_store: dict[str, Any] = field(default_factory=dict)
+    #: The per-dataset fingerprint the store was generated from, so a mismatch is visible rather than
+    #: serving a KPI that describes a previous version of the data.
+    kpi_fingerprint: str = ""
 
     # ---------------------------------------------------------------- persistence
     @staticmethod
@@ -335,18 +355,23 @@ class Catalogue:
             workspace=payload.get("workspace", workspace.slug),
             datasource=payload.get("datasource", ""),
             datasets={name: DatasetEntry.from_dict(entry) for name, entry in payload.get("datasets", {}).items()},
+            kpi_store=payload.get("kpi_store") or {},
+            kpi_fingerprint=payload.get("kpi_fingerprint", ""),
         )
 
     def save(self, workspace_root: Path) -> Path:
         """Write the catalogue atomically (temp file + rename) so a crash cannot tear it."""
         path = self.path_for(workspace_root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        payload: dict[str, Any] = {
             "workspace": self.workspace,
             "datasource": self.datasource,
             "updated_at": _now(),
             "datasets": {name: entry.as_dict() for name, entry in self.datasets.items()},
         }
+        if self.kpi_store:
+            payload["kpi_store"] = self.kpi_store
+            payload["kpi_fingerprint"] = self.kpi_fingerprint
         handle, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".catalogue-", suffix=".part")
         os.close(handle)
         tmp_path = Path(tmp_name)
@@ -359,7 +384,14 @@ class Catalogue:
         return path
 
     def as_dict(self) -> dict[str, Any]:
-        return {"workspace": self.workspace, "datasets": {n: e.as_dict() for n, e in self.datasets.items()}}
+        payload: dict[str, Any] = {
+            "workspace": self.workspace,
+            "datasets": {n: e.as_dict() for n, e in self.datasets.items()},
+        }
+        if self.kpi_store:
+            payload["kpi_store"] = self.kpi_store
+            payload["kpi_fingerprint"] = self.kpi_fingerprint
+        return payload
 
 
 # ------------------------------------------------------------------------------------ drafting

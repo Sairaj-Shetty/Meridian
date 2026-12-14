@@ -11,7 +11,9 @@ gold SQL query you can show").
 
 Safety properties
 -----------------
-* KPIs may only read ``fact_*`` / ``dim_*`` relations (checked at load time).
+* KPIs may only read ``fact_*`` / ``dim_*`` relations (checked at load time). A workspace-scoped
+  store (Phase 9: ``platform_core.kpi_gen``) is validated against *its own* allow-list instead, via
+  the optional ``allowed_relations`` / ``blocked_columns`` arguments — the Olist default is unchanged.
 * Filter values are never interpolated as raw text: they are bound as DuckDB parameters, so a
   value coming from a query string cannot alter the statement.
 * A KPI can only be filtered by dimensions it declares in ``supports``; unsupported filters are
@@ -169,12 +171,23 @@ class KpiResult:
 
 
 # ----------------------------------------------------------------------------- loading
-def load_store(path: Path | None = None) -> dict[str, Any]:
+def load_store(
+    path: Path | None = None,
+    *,
+    allowed_relations: Iterable[str] | None = None,
+    blocked_columns: Iterable[str] = (),
+) -> dict[str, Any]:
     """Load and validate the YAML store.
 
+    Args:
+        path: the store file; defaults to the Olist store (``metrics/kpi_definitions.yaml``).
+        allowed_relations: relations a KPI may read; defaults to the Olist gold star schema.
+            A workspace-scoped store passes its own published tables instead (Phase 9).
+        blocked_columns: column names a definition may not mention (workspace PII policy).
+
     Raises:
-        KpiError: on a missing file, duplicate ids, unknown placeholders or a KPI that reads a
-            relation outside the gold star schema.
+        KpiError: on a missing file, duplicate ids, unknown placeholders, a blocked column or a KPI
+            that reads a relation outside the allow-list.
     """
     target = path or DEFAULT_KPI_FILE
     if not target.is_file():
@@ -183,11 +196,30 @@ def load_store(path: Path | None = None) -> dict[str, Any]:
         raw = yaml.safe_load(target.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:  # pragma: no cover - malformed YAML is a developer error
         raise KpiError(f"invalid YAML in {target}: {exc}") from exc
+    return validate_store(raw, allowed_relations=allowed_relations, blocked_columns=blocked_columns)
+
+
+def validate_store(
+    raw: Any,
+    *,
+    allowed_relations: Iterable[str] | None = None,
+    blocked_columns: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Validate an in-memory store document (a YAML dict or a workspace catalogue entry).
+
+    Split out of :func:`load_store` so a workspace-scoped store — which lives in the workspace's
+    semantic catalogue, not in a YAML file — is held to exactly the same rules as the Olist store,
+    against its own allow-list.
+    """
     if not isinstance(raw, dict) or "kpis" not in raw:
-        raise KpiError(f"{target}: expected a mapping with a 'kpis' list")
+        raise KpiError("expected a mapping with a 'kpis' list")
+    if not isinstance(raw["kpis"], list):
+        raise KpiError("expected 'kpis' to be a list")
 
     seen: set[str] = set()
     for entry in raw["kpis"]:
+        if not isinstance(entry, dict):
+            raise KpiError(f"KPI entry must be a mapping: {entry!r}")
         kpi_id = entry.get("id")
         if not kpi_id:
             raise KpiError(f"KPI without id: {entry}")
@@ -197,7 +229,7 @@ def load_store(path: Path | None = None) -> dict[str, Any]:
         sql = entry.get("sql", "")
         if not sql:
             raise KpiError(f"{kpi_id}: missing sql")
-        _assert_safe_sql(kpi_id, sql)
+        _assert_safe_sql(kpi_id, sql, allowed_relations=allowed_relations, blocked_columns=blocked_columns)
         used = set(re.findall(r"{(\w+)}", sql))
         unknown = used - set(PLACEHOLDERS) - set(FILTER_PLACEHOLDERS)
         if unknown:
@@ -228,18 +260,38 @@ def definitions(store: dict[str, Any] | None = None) -> dict[str, KpiDefinition]
     return out
 
 
-def _assert_safe_sql(kpi_id: str, sql: str) -> None:
-    """Reject a definition that is not a single read-only SELECT over the gold schema."""
+def _assert_safe_sql(
+    kpi_id: str,
+    sql: str,
+    *,
+    allowed_relations: Iterable[str] | None = None,
+    blocked_columns: Iterable[str] = (),
+) -> None:
+    """Reject a definition that is not a single read-only SELECT over its allow-listed relations.
+
+    ``allowed_relations`` defaults to the Olist gold star schema; a workspace-scoped store passes the
+    workspace's own published tables so a generated KPI cannot name a table that does not exist in
+    *that* workspace. ``blocked_columns`` carries the workspace's PII policy: a definition that
+    mentions a blocked column is rejected even if it would only aggregate it.
+    """
+    allowed = ALLOWED_RELATIONS if allowed_relations is None else frozenset(allowed_relations)
     lowered = sql.lower()
     for keyword in ("insert", "update", "delete", "drop", "create", "alter", "attach", "copy", "pragma"):
         if re.search(rf"\b{keyword}\b", lowered):
             raise KpiError(f"{kpi_id}: forbidden statement keyword {keyword!r}")
     # CTE names are legitimate "relations" in a WITH clause; collect them first and allow them.
-    ctes = set(re.findall(r"(?:with|,)\s*([a-z_][a-z0-9_]*)\s+as\s*\(", lowered))
-    relations = set(re.findall(r"\b(?:from|join)\s+([a-z_][a-z0-9_]*)", lowered))
-    unknown = {r for r in relations if r not in ALLOWED_RELATIONS and r not in ctes and not r.startswith("(")}
+    # A quoted identifier ("sales") is matched as well as a bare one: a double-quoted relation that
+    # slipped past this regex would bypass the allow-list entirely (Phase 9 hardening).
+    ctes = set(re.findall(r'(?:with|,)\s*"?([a-z_][a-z0-9_]*)"?\s+as\s*\(', lowered))
+    relations = set(re.findall(r'\b(?:from|join)\s+"?([a-z_][a-z0-9_]*)"?', lowered))
+    unknown = {r for r in relations if r not in allowed and r not in ctes and not r.startswith("(")}
     if unknown:
-        raise KpiError(f"{kpi_id}: reads relations outside the star schema: {sorted(unknown)}")
+        outside = "star schema" if allowed_relations is None else "this workspace's published tables"
+        raise KpiError(f"{kpi_id}: reads relations outside the {outside}: {sorted(unknown)}")
+    for column in blocked_columns:
+        name = column.lower()
+        if name and re.search(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])", lowered):
+            raise KpiError(f"{kpi_id}: references blocked column {column!r}")
 
 
 # ----------------------------------------------------------------------------- execution
@@ -324,14 +376,18 @@ def run(
     conn: duckdb.DuckDBPyConnection,
     *,
     store: dict[str, Any] | None = None,
+    view: Any = None,
 ) -> KpiResult:
     """Execute one KPI and return the result with its SQL trace.
 
     Args:
-        kpi_id: id from ``metrics/kpi_definitions.yaml``.
+        kpi_id: id from ``metrics/kpi_definitions.yaml`` (or a workspace's generated store).
         filters: dashboard filter state.
         conn: an open DuckDB connection (read-only in the app; read_write in tests).
         store: preloaded store (avoids re-reading YAML per widget).
+        view: optional :class:`platform_core.schema_view.SchemaView` for a workspace-scoped store.
+            When supplied, the definition must read only tables in the view and must not mention a
+            blocked column — the same allow-list the SQL guard enforces for Ask Meridian (Phase 9).
 
     Raises:
         KeyError: unknown KPI id.
@@ -342,6 +398,12 @@ def run(
     if kpi_id not in all_defs:
         raise KeyError(f"unknown KPI {kpi_id!r}")
     definition = all_defs[kpi_id]
+    if view is not None:
+        tables = frozenset(getattr(view, "tables", ()))
+        blocked = tuple(getattr(view, "blocked_columns", {}) or ())
+        _assert_safe_sql(kpi_id, definition.sql, allowed_relations=tables, blocked_columns=blocked)
+        if definition.source not in tables:
+            raise KpiError(f"{kpi_id}: source {definition.source!r} is not a table of this workspace")
 
     placeholders, params, dropped = _build_filter_sql(definition, filters)
     sql = definition.sql.format(**placeholders)
@@ -386,13 +448,14 @@ def run_many(
     conn: duckdb.DuckDBPyConnection,
     *,
     store: dict[str, Any] | None = None,
+    view: Any = None,
 ) -> dict[str, KpiResult]:
     """Run several KPIs; a failing KPI never breaks the page."""
     data = store or load_store()
     results: dict[str, KpiResult] = {}
     for kpi_id in kpi_ids:
         try:
-            results[kpi_id] = run(kpi_id, filters, conn, store=data)
+            results[kpi_id] = run(kpi_id, filters, conn, store=data, view=view)
         except (KeyError, KpiError) as exc:  # pragma: no cover - defensive
             log.error("KPI %s failed to resolve: %s", kpi_id, exc)
             results[kpi_id] = KpiResult(
@@ -446,6 +509,7 @@ def catalogue(store: dict[str, Any] | None = None) -> pd.DataFrame:
 
 __all__ = [
     "DEFAULT_KPI_FILE",
+    "validate_store",
     "KpiDefinition",
     "KpiError",
     "KpiFilters",
@@ -456,4 +520,5 @@ __all__ = [
     "load_store",
     "run",
     "run_many",
+    "validate_store",
 ]

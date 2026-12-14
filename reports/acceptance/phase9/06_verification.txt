@@ -1,0 +1,23 @@
+=== Phase 9 verification — test suite, lint, isolation, gates ===
+date: 2026-12-14T15:51:28Z
+
+--- ruff (whole tree) ---
+All checks passed!
+All checks passed!
+
+--- Phase 9 suite ---
+.......................                                                  [100%]
+23 passed in 102.95s (0:01:42)
+
+--- page render + KPI + genai + auth suites ---
+......................................................                   [100%]
+126 passed in 18.78s
+
+--- isolation probe ---
+
+VERDICT: PASS — 9/9 probes behaved as security requires
+
+--- full suite ---
+SKIPPED [1] tests/test_windows_compat.py:161: requires Windows Win32 ACL APIs
+SKIPPED [1] tests/test_windows_compat.py:176: requires Windows Win32 ACL APIs
+431 passed, 2 skipped, 5 warnings in 342.08s (0:05:42)

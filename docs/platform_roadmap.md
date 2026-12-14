@@ -94,6 +94,13 @@ created v2 while v1 stayed queryable.
 
 ## Phase 9 — Semantic layer → dynamic KPI layer + capability matrix
 
+**Status: delivered 2026-12-14** — `platform_core/{kpi_gen,capability,dashboard}.py`,
+`app/pages/{9_Workspace_Dashboard,10_Capabilities}.py`, `src/kpi.py` workspace-scoped store + view.
+41 generated KPIs on the two Phase-8 datasets, 41/41 execute; 13/15 capabilities available with the
+2 gaps named; date-stripped file loses every time-series KPI; churn has no margin KPI. See ADR 0044
+and `reports/acceptance/phase9/`. Page filenames are `9_Workspace_Dashboard.py` and
+`10_Capabilities.py` (the next free slots; Phase 8 used `8_` for the same reason).
+
 **Purpose.** Stop showing Olist's dashboards to everyone. Compute only what the company's data can
 support, and say so when it cannot.
 

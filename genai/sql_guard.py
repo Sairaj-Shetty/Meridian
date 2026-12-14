@@ -143,8 +143,20 @@ def _olist_view_from(catalog: Catalog) -> SchemaView:
     )
 
 
+def _cte_names(tree: exp.Expression) -> set[str]:
+    """Names defined by ``WITH ... AS (`` in this statement.
+
+    A CTE is defined inside the query itself, so reading from it is not a cross-table read and has
+    already been through the same column/PII checks where it is defined. Without this, any KPI written
+    with a ``WITH`` clause (a generated one, or a hand-written one) would be refused as an unknown
+    table by the relation allow-list.
+    """
+    return {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE) if cte.alias_or_name}
+
+
 def _relations(tree: exp.Expression, view: SchemaView) -> list[str]:
     names: list[str] = []
+    ctes = _cte_names(tree)
     for table in tree.find_all(exp.Table):
         name = table.name
         schema = table.db or ""
@@ -167,6 +179,10 @@ def _relations(tree: exp.Expression, view: SchemaView) -> list[str]:
                 f"`{name}` is a system table function; Ask Meridian does not read files or catalogs.",
                 code="forbidden_relation",
             )
+        if name.lower() in ctes and not schema:
+            # A reference to a CTE defined in this statement — legal to read, but not a workspace
+            # table: it must not appear in ``GuardedQuery.tables`` (which names real relations).
+            continue
         if name not in view.tables:
             raise GuardError(
                 f"I do not have a table called `{name}` in this workspace. Askable tables: "

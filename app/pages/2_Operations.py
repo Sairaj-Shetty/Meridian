@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import ui  # noqa: E402
+from app import ui, workspace_ui  # noqa: E402
 from src import kpi  # noqa: E402
 
 st.set_page_config(page_title="Operations · Meridian", page_icon="🚚", layout="wide")
@@ -35,6 +35,9 @@ def _percentiles(result: kpi.KpiResult) -> dict[str, float]:
 
 
 def main() -> None:
+    from app.auth_ui import current_user
+
+    workspace_ui.require_demo_workspace(current_user())
     if not ui.db_path().is_file():
         st.error("Lakehouse missing. Run `python -m src.run_pipeline ingest` then `... dbt`.")
         st.stop()

@@ -544,8 +544,9 @@ comparing the KPI store's own result with an independent recomputation, and asse
 enterprise identity solution: no OIDC/SSO, MFA, email password reset, cross-process lockout,
 distributed sessions or secret rotation. `MERIDIAN_AUTH=local` enables the gate; the default is `off`
 and grants only the public demo dataset — a documented risk, printed by `python -m platform_core
-doctor` on every run while it is off. A deployment serving company data must set it. Generated KPIs
-and universal chat are Phase 9–10 and do not exist yet (Phase 8 onboarding is described in §3H).
+doctor` on every run while it is off. A deployment serving company data must set it. Universal chat
+over an arbitrary workspace is Phase 10 and does not exist yet (Phase 8 onboarding is §3H, generated
+KPIs for company data are §3J).
 
 **Acceptance evidence:** `reports/acceptance/phase7/` — the 9-probe run, the workspace listing, the
 platform health screen, and the full regression results.
@@ -627,6 +628,46 @@ pass: paths in DuckDB statements use `as_posix()`, registry delete containment u
 (component-based, case-insensitive on Windows) rather than a string prefix, display names strip both
 separators, CLI stdio is made lossy on a legacy code page instead of raising `UnicodeEncodeError`, and
 committed evidence files are written with LF newlines. See ADR **0043** and `tests/test_windows_compat.py`.
+
+### 3J. Phase 9 results — stop showing Olist's dashboards to everyone
+
+**A company sees its own metrics — or an honest "cannot".** Phase 9 turns the confirmed semantic
+catalogue into a KPI store *in the existing schema* and a capability matrix that names what is
+missing.
+
+| piece | what it does | where |
+|---|---|---|
+| **Capability matrix** | evaluates 15 capabilities (row counts, measures, averages, time series, growth, category/region/payment/retention/margin/anomalies/distribution, forecast/churn/late-delivery) against the **published** catalogue; available carries the columns that prove it, unavailable carries the reason (**"margin unavailable: no cost or unit-cost column"**) and the pages / ML problems it unlocks | `platform_core/capability.py` |
+| **KPI generator** | role-driven definitions in the `kpi_definitions.yaml` schema — records, measure totals/averages/quantiles, missing/negative counts, monthly trend + growth (only with a date), category/region/payment breakdowns, repeat rate, margin (only with cost) — validated against the workspace's *own* relations and PII block-list before saving; a row-count check per KPI | `platform_core/kpi_gen.py` |
+| **Chart specs** | chooses card / trend / distribution / ranked bar / table from the *shape* of the result, never a template per dataset; an errored KPI shows its error, not a zero | `platform_core/dashboard.py` |
+| **Workspace-scoped KPI layer** | `validate_store`, `_assert_safe_sql(allowed_relations, blocked_columns)` and `run(..., view=SchemaView)` accept a workspace store; the Olist store stays the default | `src/kpi.py` |
+| **Pages** | `9_Workspace_Dashboard.py` (cards + shape-driven charts, SQL traces, generate/refresh) and `10_Capabilities.py` ("what we can and cannot compute here, and why"); curated Olist pages 1–5 refuse a company workspace | `app/pages/` |
+| **CLI** | `kpi-generate <slug>` (generate + validate + execute), `verify <slug>` (exit 1 on any failure), `capabilities <slug>` | `platform_core/cli.py` |
+
+**Measured on the two Phase-8 datasets.** `acme-retail` (sales 1,000 rows + churn 7,043 rows):
+**41 KPIs generated, 41/41 executed** with ≥1 row and a row-count check; `sum(Total)=322,966.749`,
+margin `0.047619`, monthly counts 352/303/345 reconcile with hand-written SQL. Capability matrix:
+**13/15 available**; unavailable — `Forecasting: fewer than 6 months of history (3 months)`,
+`Late-delivery prediction: no promised-delivery date column; no actual-delivery date column`.
+
+**Crippled data loses the right KPIs.** Stripping `Date` from `supermarket_sales.csv` → **20 KPIs,
+zero** `*_monthly`/`*_growth`; matrix says *time series unavailable: no date column*. `telco_churn.csv`
+alone → **19 KPIs, zero time series, no margin KPI**, matrix says *margin unavailable: no cost or
+unit-cost column*.
+
+**A bug a test caught.** Six sales columns share canonical `amount`; the first build picked `Tax 5%`
+for the margin ratio (→ −19). The generator now ranks the line total first and records the choice in
+the definition; the reconciliation test pins `0.047619`. Two guard holes were closed in the same
+pass: `sql_guard` now resolves CTE names (so a generated `WITH ...` KPI is not refused), and
+`_assert_safe_sql` matches double-quoted relation names (closing `FROM "bronze_orders_raw"`).
+
+**Not claimed.** Capability support is decided from metadata; it does not prove a KPI is
+statistically meaningful on a tiny table. Forecasting unlocks are reported for Phase 11; no model is
+trained here. Ask Meridian remains Olist-only until Phase 10.
+
+**Acceptance evidence:** `reports/acceptance/phase9/` · ADR **0044**.
+
+---
 
 ## 4. Run it
 
@@ -847,10 +888,12 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 * **Isolation is verified for the paths that exist today** — the guard, `run_guarded`, Ask Meridian,
   RBAC and the file boundary, against two real datasets. Upload, export and report paths do not exist
   yet, so they are not yet covered; each arrives in Phase 8–12 with its own crossing tests.
-* **Uploaded datasets are onboarded and queryable, but not yet surfaced.** Versioning, profiling,
-  PII classification and relationship detection exist (Phase 8), but uploaded workspaces are not yet
-  wired into the dashboards, Ask Meridian's prompt catalogue or ML training; those arrive in later
-  phases. The `SchemaView` hook for classification-over-enumeration is now used to block PII columns.
+* **Uploaded datasets are onboarded, queryable and now have their own dashboard — but not yet their
+  own assistant or models.** Phase 9 generates a KPI store and a capability matrix from the semantic
+  catalogue and renders them on `9_Workspace_Dashboard.py` / `10_Capabilities.py`, but the curated
+  Olist pages 1–5 refuse a company workspace, Ask Meridian is still Olist-only (Phase 10) and ML
+  training on uploaded data is later. The capability matrix decides *support from metadata*; it does
+  not prove a KPI is statistically meaningful on a tiny table.
 * **Onboarding does not yet support Parquet or multi-file joins.** CSV and Excel only; a multi-sheet
   workbook becomes one dataset per sheet, and relationships are *suggested*, not enforced as joins.
 * **No cloud deployment has been performed.** `deploy.yml` proves a deploy *would* serve (preflight,
@@ -878,6 +921,7 @@ rule-based fallback, so an unconfigured environment costs nothing and still work
 | **6** | DataOps CLI (`gate`/`freshness`/`retrain`/`preflight`/`status`), scheduled pipeline + drift-triggered retrain + deploy-preflight workflows, Dockerfile/compose (app + pipeline profile), README as product spec | **done** |
 | **7** | multi-workspace platform: per-workspace DuckDB files, `SchemaView` allow-lists, local PBKDF2 auth + RBAC + audit log, session boundary, cross-tenant probe CLI | **done** |
 | **8** | data onboarding: CSV/Excel intake, profiling, quality score, PII classification, relationship inference, confirmations, dataset versioning | **done** |
+| **9** | semantic layer → generated KPI store (41 KPIs on the two Phase-8 datasets), capability matrix naming missing columns, shape-driven chart specs, workspace dashboard + capabilities pages | **done** |
 
 ---
 
